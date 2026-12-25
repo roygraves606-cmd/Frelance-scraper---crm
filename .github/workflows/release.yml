@@ -33,6 +33,12 @@ jobs:
 
       - name: Ensure Gradle Wrapper & Local Config Files
         shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          INPUT_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          INPUT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
             gradle wrapper --gradle-version 9.3.1
@@ -43,31 +49,114 @@ jobs:
 
           # Accept Android SDK licenses so compileSdk 37 installs seamlessly if needed
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+            (yes 2>/dev/null || true) | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-          # Decode optional google-services.json secret if provided (app also has XML fallback)
-          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" ] && [ ! -f app/google-services.json ]; then
-            echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 --decode > app/google-services.json
-          fi
+          # Helper: safely decode base64 from env var or file (strips whitespace, quotes, CRLF, supports URL-safe base64)
+          decode_b64_env() {
+            local var_name="$1"
+            local out_file="$2"
+            python3 - "$var_name" "$out_file" <<'PY'
+          import base64, os, re, sys
+          raw = os.environ.get(sys.argv[1], "")
+          out = sys.argv[2]
+          s = raw.strip()
+          if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+              s = s[1:-1]
+          s = re.sub(r"\s+", "", s).replace("-", "+").replace("_", "/")
+          if not s:
+              sys.exit(2)
+          rem = len(s) % 4
+          if rem:
+              s += "=" * (4 - rem)
+          try:
+              data = base64.b64decode(s, validate=True)
+          except Exception:
+              sys.exit(1)
+          if not data:
+              sys.exit(1)
+          with open(out, "wb") as f:
+              f.write(data)
+          PY
+          }
 
-          # Prepare debug.keystore (use GitHub secret first, then repo debug.keystore.base64)
-          if [ ! -f debug.keystore ]; then
-            if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
-              echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > debug.keystore
-            elif [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
-              base64 --decode debug.keystore.base64 > debug.keystore
+          decode_b64_file() {
+            local in_file="$1"
+            local out_file="$2"
+            python3 - "$in_file" "$out_file" <<'PY'
+          import base64, re, sys
+          with open(sys.argv[1], "r", encoding="utf-8", errors="ignore") as f:
+              s = f.read().strip()
+          if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+              s = s[1:-1]
+          s = re.sub(r"\s+", "", s).replace("-", "+").replace("_", "/")
+          if not s:
+              sys.exit(2)
+          rem = len(s) % 4
+          if rem:
+              s += "=" * (4 - rem)
+          try:
+              data = base64.b64decode(s, validate=True)
+          except Exception:
+              sys.exit(1)
+          if not data:
+              sys.exit(1)
+          with open(sys.argv[2], "wb") as f:
+              f.write(data)
+          PY
+          }
+
+          # 1. Optional google-services.json secret (app also has XML fallback)
+          if [ ! -f app/google-services.json ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            if [[ "${GOOGLE_SERVICES_JSON_BASE64}" == \{* ]]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" > /tmp/gs.json
+              if python3 -m json.tool /tmp/gs.json >/dev/null 2>&1; then
+                mv /tmp/gs.json app/google-services.json
+              else
+                rm -f /tmp/gs.json
+                echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not valid JSON; using XML fallback."
+              fi
+            elif decode_b64_env GOOGLE_SERVICES_JSON_BASE64 /tmp/gs.json && python3 -m json.tool /tmp/gs.json >/dev/null 2>&1; then
+              mv /tmp/gs.json app/google-services.json
             else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              rm -f /tmp/gs.json
+              echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is invalid base64 or JSON; using XML fallback."
             fi
           fi
 
-          # Prepare release signing keystore
-          RELEASE_STORE_PASS="${{ secrets.STORE_PASSWORD }}"
-          RELEASE_KEY_PASS="${{ secrets.KEY_PASSWORD }}"
+          # 2. Prepare debug.keystore (secret -> repo debug.keystore.base64 -> generated fallback)
+          if [ ! -f debug.keystore ] && [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            if decode_b64_env DEBUG_KEYSTORE_BASE64 /tmp/debug.keystore && \
+               keytool -list -keystore /tmp/debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+              mv /tmp/debug.keystore debug.keystore
+              echo "Loaded debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
+            else
+              rm -f /tmp/debug.keystore
+              echo "::warning::DEBUG_KEYSTORE_BASE64 secret was invalid or corrupted; falling back to repository debug.keystore.base64."
+            fi
+          fi
+
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+            if decode_b64_file debug.keystore.base64 /tmp/debug.keystore && \
+               keytool -list -keystore /tmp/debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+              mv /tmp/debug.keystore debug.keystore
+              echo "Loaded debug.keystore from repository debug.keystore.base64."
+            else
+              rm -f /tmp/debug.keystore
+              echo "::warning::Repository debug.keystore.base64 could not be decoded; generating a temporary debug keystore."
+            fi
+          fi
+
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          # 3. Prepare release signing keystore
+          RELEASE_STORE_PASS="${INPUT_STORE_PASSWORD:-}"
+          RELEASE_KEY_PASS="${INPUT_KEY_PASSWORD:-}"
           if [ -z "$RELEASE_STORE_PASS" ]; then
             RELEASE_STORE_PASS="freelancecrm_ci_store"
           fi
@@ -75,9 +164,18 @@ jobs:
             RELEASE_KEY_PASS="$RELEASE_STORE_PASS"
           fi
 
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > my-upload-key.jks
-          elif [ ! -f my-upload-key.jks ] || ! keytool -list -keystore my-upload-key.jks -storepass "$RELEASE_STORE_PASS" -alias upload >/dev/null 2>&1; then
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            if decode_b64_env KEYSTORE_BASE64 /tmp/upload.jks && \
+               keytool -list -keystore /tmp/upload.jks -storepass "$RELEASE_STORE_PASS" -alias upload >/dev/null 2>&1; then
+              mv /tmp/upload.jks my-upload-key.jks
+              echo "Loaded my-upload-key.jks from KEYSTORE_BASE64 secret."
+            else
+              rm -f /tmp/upload.jks
+              echo "::warning::KEYSTORE_BASE64 secret was invalid or password/alias did not match; generating a CI upload keystore."
+            fi
+          fi
+
+          if [ ! -f my-upload-key.jks ] || ! keytool -list -keystore my-upload-key.jks -storepass "$RELEASE_STORE_PASS" -alias upload >/dev/null 2>&1; then
             rm -f my-upload-key.jks
             keytool -genkeypair -v -keystore my-upload-key.jks \
               -storepass "$RELEASE_STORE_PASS" -alias upload -keypass "$RELEASE_KEY_PASS" \
