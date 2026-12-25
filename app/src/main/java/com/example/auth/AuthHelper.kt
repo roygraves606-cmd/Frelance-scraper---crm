@@ -93,8 +93,7 @@ import kotlinx.coroutines.withTimeout
 
 private const val AUTH_TAG = "Auth"
 private const val AUTO_SIGN_IN_TIMEOUT_MS = 3_000L
-private const val INTERACTIVE_CREDENTIAL_TIMEOUT_MS = 45_000L
-private const val FIREBASE_EXCHANGE_TIMEOUT_MS = 20_000L
+private const val FIREBASE_EXCHANGE_TIMEOUT_MS = 30_000L
 private const val REGISTERED_DEBUG_SHA1 = "4B:3B:61:C6:87:53:31:24:54:B2:27:14:DF:AD:5E:36:A8:7F:86:86"
 
 private tailrec fun Context?.findActivity(): Activity? = when (this) {
@@ -143,7 +142,7 @@ internal fun formatGoogleSignInError(error: Throwable, appSha1: String? = null):
         shaMismatch && (error is GetCredentialCancellationException ||
             "developer_error" in lower || "28444" in lower || "[10]" in lower || "[16]" in lower ||
             "developer console is not set up" in lower || "cannot find a matching credential" in lower) ->
-            "This build's signing SHA-1 ($appSha1) is not registered in Firebase. Export/install the APK from AI Studio (pre-registered SHA-1), or add this SHA-1 in Firebase Console."
+            "This APK's signing SHA-1 ($appSha1) is not registered in Firebase project gen-lang-client-0720122470 (package: com.aistudio.freelancecrm.rqtvmk). Install the APK exported directly from AI Studio, or register this SHA-1 under that exact project & package."
         "developer_error" in lower || "28444" in lower || "[10]" in lower || "developer console is not set up" in lower ->
             "Google Sign-In configuration mismatch (SHA-1${appSha1?.let { ": $it" }.orEmpty()}). Verify your SHA-1 fingerprint in Firebase Console."
         "[16]" in lower || "cannot find a matching credential" in lower ->
@@ -263,9 +262,7 @@ fun onGoogleSignInClicked(
     scope.launch {
         try {
             val credential = try {
-                withTimeout(INTERACTIVE_CREDENTIAL_TIMEOUT_MS) {
-                    credentialManager.getCredential(activity, primaryRequest).credential
-                }
+                credentialManager.getCredential(activity, primaryRequest).credential
             } catch (primaryError: GetCredentialException) {
                 if (primaryError is GetCredentialCancellationException) {
                     throw primaryError
@@ -283,9 +280,7 @@ fun onGoogleSignInClicked(
                 val fallbackRequest = GetCredentialRequest.Builder()
                     .addCredentialOption(fallbackGoogleIdOption)
                     .build()
-                withTimeout(INTERACTIVE_CREDENTIAL_TIMEOUT_MS) {
-                    credentialManager.getCredential(activity, fallbackRequest).credential
-                }
+                credentialManager.getCredential(activity, fallbackRequest).credential
             }
 
             val token = extractGoogleIdToken(credential)
@@ -494,6 +489,8 @@ fun AuthScreen(
                                 onClick = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     val textToCopy = buildString {
+                                        appendLine("Project: ${runCatching { context.getString(R.string.project_id) }.getOrDefault("gen-lang-client-0720122470")}")
+                                        appendLine("Package: ${context.packageName}")
                                         append("SHA-1: $sha1")
                                         if (sha256 != null) append("\nSHA-256: $sha256")
                                     }

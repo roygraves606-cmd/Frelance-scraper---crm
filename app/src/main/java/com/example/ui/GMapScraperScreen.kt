@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -138,7 +140,7 @@ fun GMapScraperScreen(
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = "No map UI — extract real business names, phones, emails, addresses & websites directly into your CRM.",
+                            text = "Extract real business names, phones, emails & addresses from live directories or shared Google Maps listings.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -248,6 +250,34 @@ fun GMapScraperScreen(
                                             Text("Extract Business Details")
                                         }
                                     }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            val rawQuery = listOf(scraperState.nicheQuery.trim(), scraperState.cityQuery.trim())
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" in ")
+                                                .ifBlank { "businesses" }
+                                            openWebsiteUrl(
+                                                context,
+                                                "https://www.google.com/maps/search/?api=1&query=${android.net.Uri.encode(rawQuery)}",
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("open_google_maps_search_button"),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Search on Google Maps & Share Back")
+                                    }
+
+                                    Text(
+                                        text = "Directory searches OpenStreetMap + business sites. For Google-Maps-only local listings, tap \"Search on Google Maps\" and Share → Freelance CRM.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
 
                                 ExtractorMode.MAPS_LINK -> {
@@ -630,7 +660,9 @@ private fun ExtractedLeadRowCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.clickable { onDialPhone(place.phone) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onDialPhone(place.phone) },
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Call,
@@ -723,7 +755,8 @@ private fun ExtractedLeadRowCard(
                 if (place.mapsUrl.isNotBlank()) {
                     TextButton(
                         onClick = { onOpenMaps(place.mapsUrl) },
-                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))

@@ -4,6 +4,11 @@ import android.util.Log
 import com.example.data.ScrapedPlace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -14,6 +19,11 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 private const val TAG = "BusinessLeadExtractor"
 private const val USER_AGENT = "FreelanceCRM-Android/1.0 (business lead extractor)"
@@ -24,12 +34,14 @@ private val OVERPASS_ENDPOINTS = listOf(
 )
 
 private val URL_REGEX = Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
-private val PHONE_REGEX = Regex("(?:\\+?\\d{1,3}[\\s.\\-]?)?(?:\\(?\\d{2,4}\\)?[\\s.\\-]?)?\\d{3,4}[\\s.\\-]?\\d{3,4}")
+private val PHONE_REGEX = Regex("(?:\\+?\\d{1,3}[\\s.\\-]?)?(?:\\(?\\d{2,5}\\)?[\\s.\\-]?)?\\d{3,5}[\\s.\\-]?\\d{3,5}")
 private val TEL_HREF_REGEX = Regex("href=[\"']tel:([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+private val MAILTO_HREF_REGEX = Regex("href=[\"']mailto:([^\"'?]+)", RegexOption.IGNORE_CASE)
+private val JSON_TELEPHONE_REGEX = Regex("\"(?:telephone|phone)\"\\s*:\\s*\"([^\"]{7,25})\"", RegexOption.IGNORE_CASE)
 private val EMAIL_REGEX = Regex("[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}")
 private val WEBSITE_REGEX = Regex("(?:https?://|www\\.)[a-zA-Z0-9\\-]+(?:\\.[a-zA-Z0-9\\-]+)+(?:/[^\\s<>\"']*)?", RegexOption.IGNORE_CASE)
 private val BARE_DOMAIN_REGEX = Regex("\\b[a-zA-Z0-9\\-]+\\.(?:com|net|org|io|co|biz|shop|store|studio|design|info|uk|ca|au|in|us|de|fr)\\b(?:/[^\\s<>\"']*)?", RegexOption.IGNORE_CASE)
-private val RATING_REGEX = Regex("([1-5]\\.\\d)\\s*(?:stars?)?\\s*\\(([\\d,]+)\\)", RegexOption.IGNORE_CASE)
+private val RATING_REGEX = Regex("([1-5]\\.\\d)\\s*(?:stars?|★)?\\s*\\(([\\d,]+)\\)", RegexOption.IGNORE_CASE)
 private val HOURS_HINT_REGEX = Regex("(?:^|\\b)(?:open|closed|opens|closes|24 hours|mon|tue|wed|thu|fri|sat|sun)\\b.*", RegexOption.IGNORE_CASE)
 private val CONTACT_PREFIX_REGEX = Regex("^(?:contact|owner|manager|founder|director|person)\\s*[:\\-]\\s*(.+)$", RegexOption.IGNORE_CASE)
 private val PHONE_PREFIX_REGEX = Regex("^(?:tel|phone|ph|mob|mobile|cell|call|whatsapp)\\s*[:.\\-]?\\s*", RegexOption.IGNORE_CASE)
@@ -40,11 +52,41 @@ private val OG_TITLE_REGEX = Regex("<meta[^>]+property=[\"']og:title[\"'][^>]+co
 private val OG_DESC_REGEX = Regex("<meta[^>]+property=[\"']og:description[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
 private val ITEMPROP_DESC_REGEX = Regex("<meta[^>]+itemprop=[\"']description[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
 private val HTML_TITLE_REGEX = Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE)
+private val SCRIPT_STYLE_REGEX = Regex("<(?:script|style|noscript)[^>]*>[\\s\\S]*?</(?:script|style|noscript)>", RegexOption.IGNORE_CASE)
+private val HTML_TAG_REGEX = Regex("<[^>]+>")
 
-private val IGNORED_EMAIL_DOMAINS = setOf("google.com", "gstatic.com", "googleapis.com", "schema.org", "w3.org", "example.com")
+private val IGNORED_EMAIL_DOMAINS = setOf("google.com", "gstatic.com", "googleapis.com", "schema.org", "w3.org", "example.com", "sentry.io", "wixpress.com")
 private val IGNORED_WEB_HOSTS = listOf(
     "google.com", "goo.gl", "gstatic.com", "googleapis.com", "googleusercontent.com",
     "ggpht.com", "g.co", "schema.org", "w3.org", "android.com", "apple.com", "youtube.com",
+)
+private val SOCIAL_ONLY_HOSTS = listOf("instagram.com", "facebook.com", "fb.com", "twitter.com", "x.com", "linkedin.com")
+
+private val CITY_ALIASES: Map<String, List<String>> = mapOf(
+    "pondycherry" to listOf("Puducherry", "Pondicherry"),
+    "pondicherry" to listOf("Puducherry", "Pondicherry"),
+    "pondy" to listOf("Puducherry", "Pondicherry"),
+    "bangalore" to listOf("Bengaluru", "Bangalore"),
+    "bombay" to listOf("Mumbai", "Bombay"),
+    "madras" to listOf("Chennai", "Madras"),
+    "calcutta" to listOf("Kolkata", "Calcutta"),
+    "trivandrum" to listOf("Thiruvananthapuram", "Trivandrum"),
+    "cochin" to listOf("Kochi", "Cochin"),
+    "vizag" to listOf("Visakhapatnam", "Vizag"),
+    "baroda" to listOf("Vadodara", "Baroda"),
+    "mysore" to listOf("Mysuru", "Mysore"),
+    "gurgaon" to listOf("Gurugram", "Gurgaon"),
+    "ooty" to listOf("Udhagamandalam", "Ooty"),
+    "poona" to listOf("Pune", "Poona"),
+    "benares" to listOf("Varanasi", "Benares"),
+    "allahabad" to listOf("Prayagraj", "Allahabad"),
+    "mangalore" to listOf("Mangaluru", "Mangalore"),
+    "calicut" to listOf("Kozhikode", "Calicut"),
+    "trichur" to listOf("Thrissur", "Trichur"),
+    "quilon" to listOf("Kollam", "Quilon"),
+    "tanjore" to listOf("Thanjavur", "Tanjore"),
+    "trichy" to listOf("Tiruchirappalli", "Trichy"),
+    "tuticorin" to listOf("Thoothukudi", "Tuticorin"),
 )
 
 private val NICHE_TO_OSM_TAGS: Map<String, List<Pair<String, String>>> = mapOf(
@@ -62,8 +104,8 @@ private val NICHE_TO_OSM_TAGS: Map<String, List<Pair<String, String>>> = mapOf(
     "restaurant" to listOf("amenity" to "restaurant"),
     "food" to listOf("amenity" to "restaurant", "amenity" to "fast_food"),
     "pizza" to listOf("amenity" to "restaurant"),
-    "gym" to listOf("leisure" to "fitness_centre"),
-    "fitness" to listOf("leisure" to "fitness_centre"),
+    "gym" to listOf("leisure" to "fitness_centre", "amenity" to "gym", "sport" to "fitness"),
+    "fitness" to listOf("leisure" to "fitness_centre", "amenity" to "gym", "sport" to "fitness"),
     "auto" to listOf("shop" to "car_repair"),
     "mechanic" to listOf("shop" to "car_repair"),
     "car" to listOf("shop" to "car_repair", "shop" to "car"),
@@ -98,6 +140,26 @@ private val NICHE_TO_OSM_TAGS: Map<String, List<Pair<String, String>>> = mapOf(
     "cleaning" to listOf("office" to "company", "craft" to "cleaning"),
 )
 
+private val NICHE_SYNONYMS: Map<String, List<String>> = mapOf(
+    "gym" to listOf("gym", "fitness", "crossfit", "workout", "barbell", "strength", "muscle", "iron", "pilates", "zumba", "cult", "slam", "gold's", "anytime"),
+    "fitness" to listOf("gym", "fitness", "crossfit", "workout", "barbell", "strength", "pilates", "zumba"),
+    "bakery" to listOf("bakery", "bakers", "bake", "cake", "pastry", "bread", "confectionery"),
+    "bakeries" to listOf("bakery", "bakers", "bake", "cake", "pastry", "bread"),
+    "coffee" to listOf("coffee", "cafe", "roaster", "espresso", "tea", "bistro"),
+    "cafe" to listOf("cafe", "coffee", "roaster", "espresso", "bistro"),
+    "dental" to listOf("dental", "dentist", "orthodont", "tooth", "teeth", "smile"),
+    "salon" to listOf("salon", "saloon", "hair", "beauty", "parlour", "parlor", "unisex", "grooming"),
+    "restaurant" to listOf("restaurant", "kitchen", "bistro", "dhaba", "dining", "grill", "biryani", "foods"),
+    "plumber" to listOf("plumb", "pipe", "sanitary", "hardware"),
+    "auto" to listOf("auto", "motor", "garage", "car", "service", "workshop"),
+)
+
+private val GYM_NEGATIVE_WORDS = listOf(
+    "cricket", "football", "soccer", "badminton", "tennis", "swimming", "pool",
+    "basketball", "volleyball", "skating", "karate", "taekwondo", "chess",
+    "stadium", "playground", "park", "ground", "academy", "school", "college",
+)
+
 data class ParsedMapsUrlInfo(
     val name: String,
     val lat: Double?,
@@ -117,6 +179,24 @@ data class ExtractionOutcome(
     val sourceLabel: String,
 )
 
+private data class AreaBox(
+    val south: Double,
+    val west: Double,
+    val north: Double,
+    val east: Double,
+    val centerLat: Double,
+    val centerLon: Double,
+    val resolvedLabel: String,
+    val shortCity: String,
+)
+
+private data class CandidatePlace(
+    val place: ScrapedPlace,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val rawTypeTags: String = "",
+)
+
 class BusinessLeadExtractor {
 
     private val client: OkHttpClient by lazy {
@@ -128,10 +208,17 @@ class BusinessLeadExtractor {
             .build()
     }
 
+    private val enrichmentClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
     /**
-     * Headless business extractor — no map UI required.
-     * Queries OpenStreetMap Nominatim to geocode [city], then fetches real business details
-     * (name, phone, email, contact, address, website, hours, Google Maps deep link) via Overpass + Nominatim.
+     * Multi-source live directory extractor (Nominatim + Photon + Overpass + business website contact lookup).
      */
     suspend fun searchBusinesses(
         nicheQuery: String,
@@ -141,63 +228,114 @@ class BusinessLeadExtractor {
         try {
             val niche = nicheQuery.trim()
             val location = cityOrArea.trim()
-            require(niche.isNotBlank()) { "Enter a business type (e.g. Bakeries, Dental clinics)." }
-            require(location.isNotBlank()) { "Enter a city or area (e.g. Austin, TX)." }
+            require(niche.isNotBlank()) { "Enter a business type (e.g. Bakeries, Gyms, Dental clinics)." }
+            require(location.isNotBlank()) { "Enter a city or area (e.g. Puducherry, India or Chennai)." }
 
-            // 1. Geocode the city/area via Nominatim
+            // 1. Geocode the city/area with typo normalization + multi-provider fallback
             val bbox = geocodeArea(location)
                 ?: return@withContext Result.failure(
-                    IllegalStateException("Could not find location \"$location\". Try adding state or country.")
+                    IllegalStateException("Could not find location \"$location\". Try checking spelling or adding state/country.")
                 )
 
-            val results = mutableListOf<ScrapedPlace>()
-            val seen = HashSet<String>()
-
-            // 2. Query Overpass API (request extra candidates so contact-rich businesses sort first)
-            val overpassPlaces = runCatching {
-                queryOverpass(niche, bbox, (limit * 2).coerceAtMost(80))
-            }.onFailure {
-                Log.w(TAG, "Overpass query failed, will fall back to Nominatim search", it)
-            }.getOrDefault(emptyList())
-
-            overpassPlaces.forEach { place ->
-                val key = place.name.lowercase()
-                if (seen.add(key)) results.add(place)
-            }
-
-            // 3. Enrich/supplement from Nominatim search with extratags if we got fewer than 12 results
-            if (results.size < 12) {
-                val nomPlaces = runCatching {
-                    queryNominatimSearch("$niche in $location", limit = 25)
-                }.getOrDefault(emptyList())
-                nomPlaces.forEach { place ->
-                    val key = place.name.lowercase()
-                    if (seen.add(key)) results.add(place)
+            // 2. Query Overpass, Photon, and bounded Nominatim in parallel for broader & more accurate results
+            val (overpassCandidates, photonCandidates, nomCandidates) = coroutineScope {
+                val overpassDeferred = async {
+                    runCatching { queryOverpass(niche, bbox, (limit * 2).coerceAtMost(80)) }
+                        .onFailure { Log.w(TAG, "Overpass query failed", it) }
+                        .getOrDefault(emptyList())
                 }
+                val photonDeferred = async {
+                    runCatching { queryPhotonSearch(niche, bbox, limit = 30) }
+                        .onFailure { Log.w(TAG, "Photon query failed", it) }
+                        .getOrDefault(emptyList())
+                }
+                val nomDeferred = async {
+                    runCatching { queryNominatimSearchBounded(niche, bbox, limit = 25) }
+                        .onFailure { Log.w(TAG, "Nominatim bounded search failed", it) }
+                        .getOrDefault(emptyList())
+                }
+                Triple(overpassDeferred.await(), photonDeferred.await(), nomDeferred.await())
             }
 
-            if (results.isEmpty()) {
+            // 3. Merge, filter by distance to resolved city, score relevance, and deduplicate
+            val mergedByKey = LinkedHashMap<String, CandidatePlace>()
+            val allRaw = overpassCandidates + photonCandidates + nomCandidates
+
+            allRaw.forEach { candidate ->
+                val distKm = if (candidate.lat != null && candidate.lon != null) {
+                    haversineKm(bbox.centerLat, bbox.centerLon, candidate.lat, candidate.lon)
+                } else null
+                if (distKm != null && distKm > 22.0) return@forEach
+
+                val score = computeBusinessRelevanceScore(
+                    name = candidate.place.name,
+                    category = candidate.place.category,
+                    rawTypeTags = candidate.rawTypeTags,
+                    niche = niche,
+                    hasPhone = candidate.place.phone.isNotBlank(),
+                    hasEmail = candidate.place.email.isNotBlank(),
+                    hasWebsite = candidate.place.website.isNotBlank(),
+                    hasStreetAddress = candidate.place.address.isNotBlank(),
+                    distanceKm = distKm,
+                )
+                if (score <= -5) return@forEach
+
+                val key = normalizeNameKey(candidate.place.name)
+                if (key.isBlank()) return@forEach
+                val existing = mergedByKey[key]
+                mergedByKey[key] = if (existing == null) candidate else mergeCandidates(existing, candidate)
+            }
+
+            if (mergedByKey.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("No matching businesses found for \"$niche\" in \"$location\". Try a broader niche or city name.")
+                    IllegalStateException(
+                        "No matching businesses found in ${bbox.resolvedLabel} from open directories. Tap \"Search in Google Maps\" below to grab Google-Maps-only listings."
+                    )
                 )
             }
 
-            // Sort businesses with phone/email/website/address first so contact-ready leads appear on top
-            val sorted = results
-                .sortedByDescending {
-                    (if (it.phone.isNotBlank()) 6 else 0) +
-                        (if (it.email.isNotBlank()) 4 else 0) +
-                        (if (it.website.isNotBlank()) 2 else 0) +
-                        (if (it.contact.isNotBlank()) 2 else 0) +
-                        (if (it.address.isNotBlank()) 1 else 0)
+            // 4. Fill missing addresses with resolved locality & rebuild Google Maps verify links by business name + area
+            val preRanked = mergedByKey.values
+                .map { cand ->
+                    val effectiveAddress = cand.place.address.ifBlank { bbox.resolvedLabel }
+                    val verifyUrl = buildGoogleMapsVerifyUrl(
+                        name = cand.place.name,
+                        address = effectiveAddress,
+                        fallbackCity = bbox.resolvedLabel,
+                    )
+                    cand.copy(
+                        place = cand.place.copy(
+                            address = effectiveAddress,
+                            mapsUrl = verifyUrl,
+                        )
+                    )
+                }
+                .sortedByDescending { cand ->
+                    val distKm = if (cand.lat != null && cand.lon != null) {
+                        haversineKm(bbox.centerLat, bbox.centerLon, cand.lat, cand.lon)
+                    } else null
+                    computeBusinessRelevanceScore(
+                        name = cand.place.name,
+                        category = cand.place.category,
+                        rawTypeTags = cand.rawTypeTags,
+                        niche = niche,
+                        hasPhone = cand.place.phone.isNotBlank(),
+                        hasEmail = cand.place.email.isNotBlank(),
+                        hasWebsite = cand.place.website.isNotBlank(),
+                        hasStreetAddress = cand.place.address != bbox.resolvedLabel && cand.place.address.isNotBlank(),
+                        distanceKm = distKm,
+                    )
                 }
                 .take(limit)
 
-            val withContacts = sorted.count { it.phone.isNotBlank() || it.email.isNotBlank() }
+            // 5. Enrich top results that have a website URL but missing phone/email
+            val enriched = enrichPlacesFromWebsites(preRanked.map { it.place }, maxSitesToFetch = 8)
+
+            val withContacts = enriched.count { it.phone.isNotBlank() || it.email.isNotBlank() }
             Result.success(
                 ExtractionOutcome(
-                    places = sorted,
-                    sourceLabel = "Extracted ${sorted.size} live businesses ($withContacts with phone/email)",
+                    places = enriched,
+                    sourceLabel = "Found ${enriched.size} businesses in ${bbox.resolvedLabel} ($withContacts with phone/email)",
                 )
             )
         } catch (e: CancellationException) {
@@ -292,22 +430,27 @@ class BusinessLeadExtractor {
                 }
                 if (enriched == null && parsedName.isNotBlank()) {
                     val query = listOf(parsedName, parsedAddress).filter { it.isNotBlank() }.joinToString(" ")
-                    enriched = runCatching { queryNominatimSearch(query, limit = 3).firstOrNull() }.getOrNull()
+                    enriched = runCatching { queryNominatimSearchRaw(query, limit = 3).firstOrNull()?.place }.getOrNull()
                 }
 
                 val finalName = parsedName.ifBlank { enriched?.name.orEmpty() }.ifBlank { "Google Maps Business" }
                 val finalAddress = parsedAddress.ifBlank { enriched?.address.orEmpty() }
-                val finalPhone = parsedPhone.ifBlank { enriched?.phone.orEmpty() }
-                val finalEmail = parsedEmail.ifBlank { enriched?.email.orEmpty() }
+                var finalPhone = parsedPhone.ifBlank { enriched?.phone.orEmpty() }
+                var finalEmail = parsedEmail.ifBlank { enriched?.email.orEmpty() }
                 val finalWebsite = parsedWebsite.ifBlank { enriched?.website.orEmpty() }
                 val finalCategory = parsedCategory.ifBlank { enriched?.category.orEmpty() }
                 val finalRating = parsedRating.ifBlank { enriched?.rating.orEmpty() }
                 val finalHours = parsedHours.ifBlank { enriched?.hours.orEmpty() }
                 val finalContact = parsedContact.ifBlank { enriched?.contact.orEmpty() }
-                val mapsUrl = resolvedUrl.ifBlank {
-                    if (lat != null && lon != null) "https://www.google.com/maps/search/?api=1&query=$lat,$lon"
-                    else "https://www.google.com/maps/search/?api=1&query=${URLEncoder.encode(finalName, "UTF-8")}"
+
+                if ((finalPhone.isBlank() || finalEmail.isBlank()) && finalWebsite.isNotBlank()) {
+                    val siteContacts = fetchWebsiteContacts(finalWebsite)
+                    if (finalPhone.isBlank()) finalPhone = siteContacts.first
+                    if (finalEmail.isBlank()) finalEmail = siteContacts.second
                 }
+
+                val mapsUrl = resolvedUrl.takeIf { it.contains("/maps/place/", ignoreCase = true) }
+                    ?: buildGoogleMapsVerifyUrl(finalName, finalAddress)
 
                 val single = ScrapedPlace(
                     uid = "gmap_link_${finalName.hashCode()}_${abs(finalAddress.hashCode())}",
@@ -345,6 +488,54 @@ class BusinessLeadExtractor {
             }
         }
 
+    private suspend fun enrichPlacesFromWebsites(
+        places: List<ScrapedPlace>,
+        maxSitesToFetch: Int,
+    ): List<ScrapedPlace> = coroutineScope {
+        val semaphore = Semaphore(4)
+        val targets = places.withIndex()
+            .filter { (_, p) ->
+                (p.phone.isBlank() || p.email.isBlank()) &&
+                    p.website.isNotBlank() &&
+                    SOCIAL_ONLY_HOSTS.none { p.website.contains(it, ignoreCase = true) }
+            }
+            .take(maxSitesToFetch)
+            .associate { (idx, p) ->
+                idx to async {
+                    semaphore.withPermit {
+                        fetchWebsiteContacts(p.website)
+                    }
+                }
+            }
+
+        places.mapIndexed { idx, place ->
+            val job = targets[idx] ?: return@mapIndexed place
+            val (foundPhone, foundEmail) = runCatching { job.await() }.getOrDefault("" to "")
+            place.copy(
+                phone = place.phone.ifBlank { foundPhone },
+                email = place.email.ifBlank { foundEmail },
+            )
+        }
+    }
+
+    private fun fetchWebsiteContacts(websiteUrl: String): Pair<String, String> {
+        return try {
+            val req = Request.Builder()
+                .url(websiteUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+                .build()
+            enrichmentClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return "" to ""
+                val html = resp.body?.string()?.take(200_000).orEmpty()
+                val phone = extractBestPhone(html)
+                val email = extractBestEmail(html)
+                phone to email
+            }
+        } catch (_: Exception) {
+            "" to ""
+        }
+    }
+
     private fun fetchAndInspectMapsUrl(startUrl: String): ParsedMapsUrlInfo {
         var finalUrl = startUrl
         var body = ""
@@ -356,7 +547,7 @@ class BusinessLeadExtractor {
                 .build()
             client.newCall(req).execute().use { resp ->
                 finalUrl = resp.request.url.toString()
-                body = resp.body?.string()?.take(300_000).orEmpty()
+                body = resp.body?.string()?.take(350_000).orEmpty()
             }
         } catch (e: Exception) {
             Log.w(TAG, "Could not follow Google Maps URL: ${e.message}")
@@ -378,24 +569,58 @@ class BusinessLeadExtractor {
         )
     }
 
-    private data class AreaBox(
-        val south: Double,
-        val west: Double,
-        val north: Double,
-        val east: Double,
-        val centerLat: Double,
-        val centerLon: Double,
-    )
-
     private fun geocodeArea(location: String): AreaBox? {
-        val encoded = URLEncoder.encode(location, "UTF-8")
-        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=$encoded"
+        val candidates = buildLocationQueryCandidates(location)
+
+        // 1. Try Nominatim with ranked place types (prefer city/town/administrative over stray road/village)
+        for (candidate in candidates.take(4)) {
+            val nom = runCatching { geocodeViaNominatim(candidate) }.getOrNull()
+            if (nom != null) return nom
+        }
+
+        // 2. Fallback to Photon (handles fuzzy spelling typos like "Pondycherry" -> "Puducherry")
+        for (candidate in candidates.take(4)) {
+            val photon = runCatching { geocodeViaPhoton(candidate) }.getOrNull()
+            if (photon != null) return photon
+        }
+
+        // 3. Fallback to Open-Meteo fuzzy city geocoding
+        for (candidate in candidates.take(3)) {
+            val om = runCatching { geocodeViaOpenMeteo(candidate) }.getOrNull()
+            if (om != null) return om
+        }
+
+        return null
+    }
+
+    private fun geocodeViaNominatim(query: String): AreaBox? {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&q=$encoded"
         val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val arr = JSONArray(resp.body?.string().orEmpty())
             if (arr.length() == 0) return null
-            val obj = arr.getJSONObject(0)
+
+            var bestObj: JSONObject? = null
+            var bestRank = Int.MIN_VALUE
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val category = obj.optString("category", "")
+                val type = obj.optString("type", "")
+                val importance = obj.optDouble("importance", 0.0)
+                val rank = when {
+                    type in listOf("city", "administrative", "municipality", "town", "state_district") -> 100
+                    category == "boundary" || category == "place" -> 70
+                    type in listOf("suburb", "district", "county") -> 50
+                    else -> 10
+                } + (importance * 30).toInt()
+                if (rank > bestRank) {
+                    bestRank = rank
+                    bestObj = obj
+                }
+            }
+            val obj = bestObj ?: return null
             val lat = obj.optString("lat").toDoubleOrNull() ?: return null
             val lon = obj.optString("lon").toDoubleOrNull() ?: return null
             val bb = obj.optJSONArray("boundingbox")
@@ -403,34 +628,189 @@ class BusinessLeadExtractor {
             val rawN = bb?.optString(1)?.toDoubleOrNull() ?: (lat + 0.08)
             val rawW = bb?.optString(2)?.toDoubleOrNull() ?: (lon - 0.08)
             val rawE = bb?.optString(3)?.toDoubleOrNull() ?: (lon + 0.08)
-            val maxSpan = 0.25
-            val s = if (rawN - rawS > maxSpan) lat - maxSpan / 2 else rawS
-            val n = if (rawN - rawS > maxSpan) lat + maxSpan / 2 else rawN
-            val w = if (rawE - rawW > maxSpan) lon - maxSpan / 2 else rawW
-            val e = if (rawE - rawW > maxSpan) lon + maxSpan / 2 else rawE
-            return AreaBox(s, w, n, e, lat, lon)
+            val addr = obj.optJSONObject("address")
+            val shortCity = listOf(
+                addr?.optString("city"),
+                addr?.optString("town"),
+                addr?.optString("state_district"),
+                obj.optString("name"),
+            ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+                .ifBlank { query.substringBefore(',').trim() }
+            val state = addr?.optString("state")?.trim().orEmpty()
+            val country = addr?.optString("country")?.trim().orEmpty()
+            val resolvedLabel = listOf(shortCity, state.ifBlank { country })
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(", ")
+                .ifBlank { shortCity }
+
+            return buildClampedAreaBox(lat, lon, rawS, rawN, rawW, rawE, resolvedLabel, shortCity)
         }
     }
 
-    private fun queryOverpass(niche: String, box: AreaBox, limit: Int): List<ScrapedPlace> {
+    private fun geocodeViaPhoton(query: String): AreaBox? {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://photon.komoot.io/api/?q=$encoded&limit=6&lang=en"
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val features = JSONObject(resp.body?.string().orEmpty()).optJSONArray("features") ?: return null
+            if (features.length() == 0) return null
+
+            var chosen: JSONObject? = null
+            for (i in 0 until features.length()) {
+                val feat = features.optJSONObject(i) ?: continue
+                val props = feat.optJSONObject("properties") ?: continue
+                val type = props.optString("type", "")
+                if (type in listOf("city", "town", "district", "state", "county")) {
+                    chosen = feat
+                    break
+                }
+                if (chosen == null) chosen = feat
+            }
+            val feat = chosen ?: return null
+            val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return null
+            val lon = coords.optDouble(0).takeIf { !it.isNaN() } ?: return null
+            val lat = coords.optDouble(1).takeIf { !it.isNaN() } ?: return null
+            val props = feat.optJSONObject("properties")
+            val extent = props?.optJSONArray("extent") // [minLon, maxLat, maxLon, minLat]
+            val rawW = extent?.optDouble(0)?.takeIf { !it.isNaN() } ?: (lon - 0.08)
+            val rawN = extent?.optDouble(1)?.takeIf { !it.isNaN() } ?: (lat + 0.08)
+            val rawE = extent?.optDouble(2)?.takeIf { !it.isNaN() } ?: (lon + 0.08)
+            val rawS = extent?.optDouble(3)?.takeIf { !it.isNaN() } ?: (lat - 0.08)
+
+            val shortCity = listOf(
+                props?.optString("city"),
+                props?.optString("name"),
+                props?.optString("district"),
+            ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+                .ifBlank { query.substringBefore(',').trim() }
+            val stateOrCountry = listOf(props?.optString("state"), props?.optString("country"))
+                .firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+            val resolvedLabel = listOf(shortCity, stateOrCountry)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(", ")
+
+            return buildClampedAreaBox(lat, lon, rawS, rawN, rawW, rawE, resolvedLabel, shortCity)
+        }
+    }
+
+    private fun geocodeViaOpenMeteo(query: String): AreaBox? {
+        val cityOnly = query.substringBefore(',').trim()
+        if (cityOnly.isBlank()) return null
+        val encoded = URLEncoder.encode(cityOnly, "UTF-8")
+        val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=5&language=en&format=json"
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return null
+            if (results.length() == 0) return null
+            val countryHint = query.substringAfter(',', "").trim().lowercase()
+            var chosen = results.optJSONObject(0) ?: return null
+            if (countryHint.isNotBlank()) {
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val country = item.optString("country", "").lowercase()
+                    val admin1 = item.optString("admin1", "").lowercase()
+                    if (country.contains(countryHint) || admin1.contains(countryHint)) {
+                        chosen = item
+                        break
+                    }
+                }
+            }
+            val lat = chosen.optDouble("latitude").takeIf { !it.isNaN() } ?: return null
+            val lon = chosen.optDouble("longitude").takeIf { !it.isNaN() } ?: return null
+            val shortCity = chosen.optString("name", cityOnly).trim().ifBlank { cityOnly }
+            val state = chosen.optString("admin1", "").trim()
+            val country = chosen.optString("country", "").trim()
+            val resolvedLabel = listOf(shortCity, state.ifBlank { country })
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(", ")
+
+            return buildClampedAreaBox(
+                lat = lat,
+                lon = lon,
+                rawS = lat - 0.08,
+                rawN = lat + 0.08,
+                rawW = lon - 0.08,
+                rawE = lon + 0.08,
+                resolvedLabel = resolvedLabel,
+                shortCity = shortCity,
+            )
+        }
+    }
+
+    private fun buildClampedAreaBox(
+        lat: Double,
+        lon: Double,
+        rawS: Double,
+        rawN: Double,
+        rawW: Double,
+        rawE: Double,
+        resolvedLabel: String,
+        shortCity: String,
+    ): AreaBox {
+        val maxSpan = 0.18
+        val minSpan = 0.08
+        val s = when {
+            rawN - rawS > maxSpan -> lat - maxSpan / 2
+            rawN - rawS < minSpan -> lat - minSpan / 2
+            else -> rawS
+        }
+        val n = when {
+            rawN - rawS > maxSpan -> lat + maxSpan / 2
+            rawN - rawS < minSpan -> lat + minSpan / 2
+            else -> rawN
+        }
+        val w = when {
+            rawE - rawW > maxSpan -> lon - maxSpan / 2
+            rawE - rawW < minSpan -> lon - minSpan / 2
+            else -> rawW
+        }
+        val e = when {
+            rawE - rawW > maxSpan -> lon + maxSpan / 2
+            rawE - rawW < minSpan -> lon + minSpan / 2
+            else -> rawE
+        }
+        return AreaBox(
+            south = s,
+            west = w,
+            north = n,
+            east = e,
+            centerLat = lat,
+            centerLon = lon,
+            resolvedLabel = resolvedLabel,
+            shortCity = shortCity,
+        )
+    }
+
+    private fun queryOverpass(niche: String, box: AreaBox, limit: Int): List<CandidatePlace> {
         val lower = niche.lowercase()
         val matchedTags = NICHE_TO_OSM_TAGS.entries
             .filter { lower.contains(it.key) }
             .flatMap { it.value }
             .distinct()
 
-        val safeRegex = niche.replace(Regex("[^a-zA-Z0-9 ]"), "").trim()
-        val bboxStr = "${box.south},${box.west},${box.north},${box.east}"
+        val synonymTerms = buildNicheRegexTerms(niche)
+        val nameRegex = synonymTerms.joinToString("|")
+        val aroundClause = "around:12000,${box.centerLat},${box.centerLon}"
+
         val clauses = buildString {
-            if (matchedTags.isNotEmpty()) {
-                matchedTags.take(4).forEach { (k, v) ->
-                    append("  nwr[\"$k\"=\"$v\"][\"name\"]($bboxStr);\n")
+            matchedTags.take(4).forEach { (k, v) ->
+                append("  nwr[\"$k\"=\"$v\"][\"name\"]($aroundClause);\n")
+            }
+            if (nameRegex.isNotBlank()) {
+                append("  nwr[\"name\"~\"$nameRegex\",i]($aroundClause);\n")
+            }
+            if (matchedTags.isEmpty()) {
+                val safeRaw = niche.replace(Regex("[^a-zA-Z0-9 ]"), "").trim()
+                if (safeRaw.isNotBlank()) {
+                    append("  nwr[\"shop\"~\"$safeRaw\",i][\"name\"]($aroundClause);\n")
+                    append("  nwr[\"office\"~\"$safeRaw\",i][\"name\"]($aroundClause);\n")
+                    append("  nwr[\"craft\"~\"$safeRaw\",i][\"name\"]($aroundClause);\n")
                 }
-            } else if (safeRegex.isNotBlank()) {
-                append("  nwr[\"name\"~\"$safeRegex\",i]($bboxStr);\n")
-                append("  nwr[\"shop\"~\"$safeRegex\",i][\"name\"]($bboxStr);\n")
-                append("  nwr[\"office\"~\"$safeRegex\",i][\"name\"]($bboxStr);\n")
-                append("  nwr[\"craft\"~\"$safeRegex\",i][\"name\"]($bboxStr);\n")
             }
         }
         if (clauses.isBlank()) return emptyList()
@@ -448,7 +828,7 @@ class BusinessLeadExtractor {
                     if (!resp.isSuccessful) return@use
                     val root = JSONObject(resp.body?.string().orEmpty())
                     val elements = root.optJSONArray("elements") ?: return@use
-                    val parsed = parseOverpassElements(elements)
+                    val parsed = parseOverpassElements(elements, box.resolvedLabel)
                     if (parsed.isNotEmpty()) return parsed
                 }
             } catch (e: Exception) {
@@ -456,6 +836,123 @@ class BusinessLeadExtractor {
             }
         }
         return emptyList()
+    }
+
+    private fun queryPhotonSearch(niche: String, box: AreaBox, limit: Int): List<CandidatePlace> {
+        val q = "$niche ${box.shortCity}".trim()
+        val encoded = URLEncoder.encode(q, "UTF-8")
+        val url = "https://photon.komoot.io/api/?q=$encoded&lat=${box.centerLat}&lon=${box.centerLon}&limit=$limit&lang=en"
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val features = JSONObject(resp.body?.string().orEmpty()).optJSONArray("features") ?: return emptyList()
+            val out = mutableListOf<CandidatePlace>()
+            for (i in 0 until features.length()) {
+                val feat = features.optJSONObject(i) ?: continue
+                val props = feat.optJSONObject("properties") ?: continue
+                val name = props.optString("name", "").trim()
+                if (name.isBlank()) continue
+                val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates")
+                val lon = coords?.optDouble(0)?.takeIf { !it.isNaN() }
+                val lat = coords?.optDouble(1)?.takeIf { !it.isNaN() }
+                val street = listOf(props.optString("housenumber", ""), props.optString("street", ""))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                val locality = listOf(
+                    props.optString("district", ""),
+                    props.optString("locality", ""),
+                    props.optString("city", ""),
+                    props.optString("state", ""),
+                ).map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+                val address = listOf(street, locality).filter { it.isNotBlank() }.joinToString(", ")
+                    .ifBlank { box.resolvedLabel }
+                val osmValue = props.optString("osm_value", "").trim()
+                val osmKey = props.optString("osm_key", "").trim()
+                val category = osmValue.replace('_', ' ').replaceFirstChar { it.uppercase() }
+
+                out.add(
+                    CandidatePlace(
+                        place = ScrapedPlace(
+                            uid = "photon_${props.optLong("osm_id", i.toLong())}_${name.hashCode()}",
+                            name = name,
+                            category = category,
+                            address = address,
+                            mapsUrl = buildGoogleMapsVerifyUrl(name, address, box.resolvedLabel),
+                            selected = true,
+                        ),
+                        lat = lat,
+                        lon = lon,
+                        rawTypeTags = "$osmKey $osmValue",
+                    )
+                )
+            }
+            return out
+        }
+    }
+
+    private fun queryNominatimSearchBounded(niche: String, box: AreaBox, limit: Int): List<CandidatePlace> {
+        val q = "$niche ${box.shortCity}".trim()
+        val encoded = URLEncoder.encode(q, "UTF-8")
+        val viewbox = "${box.west},${box.north},${box.east},${box.south}"
+        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&extratags=1&bounded=1&viewbox=$viewbox&limit=$limit&q=$encoded"
+        return executeNominatimSearchUrl(url, fallbackCity = box.resolvedLabel)
+    }
+
+    private fun queryNominatimSearchRaw(query: String, limit: Int): List<CandidatePlace> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&extratags=1&limit=$limit&q=$encoded"
+        return executeNominatimSearchUrl(url, fallbackCity = "")
+    }
+
+    private fun executeNominatimSearchUrl(url: String, fallbackCity: String): List<CandidatePlace> {
+        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val arr = JSONArray(resp.body?.string().orEmpty())
+            val out = mutableListOf<CandidatePlace>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                    .ifBlank { obj.optString("display_name", "").substringBefore(',').trim() }
+                if (name.isBlank()) continue
+                val extra = obj.optJSONObject("extratags")
+                val lat = obj.optString("lat").toDoubleOrNull()
+                val lon = obj.optString("lon").toDoubleOrNull()
+                val phone = extra?.let { extractOsmPhone(it) }.orEmpty()
+                val email = extra?.let { firstNonBlankTag(it, "email", "contact:email") }.orEmpty()
+                val contact = extra?.let { firstNonBlankTag(it, "contact:person", "operator", "owner") }
+                    ?.takeIf { !it.equals(name, ignoreCase = true) }
+                    .orEmpty()
+                val website = extra?.let { extractOsmWebsite(it) }.orEmpty()
+                val hours = extra?.optString("opening_hours", "")?.trim().orEmpty()
+                val rawCategory = obj.optString("category", "")
+                val rawType = obj.optString("type", "")
+                val typeLabel = rawType.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                val address = obj.optString("display_name", "").substringAfter(',', "").trim()
+                    .ifBlank { fallbackCity }
+                out.add(
+                    CandidatePlace(
+                        place = ScrapedPlace(
+                            uid = "nom_${obj.optLong("place_id", i.toLong())}",
+                            name = name,
+                            category = typeLabel,
+                            contact = contact,
+                            phone = phone,
+                            email = email,
+                            address = address,
+                            website = website,
+                            hours = hours,
+                            mapsUrl = buildGoogleMapsVerifyUrl(name, address, fallbackCity),
+                            selected = true,
+                        ),
+                        lat = lat,
+                        lon = lon,
+                        rawTypeTags = "$rawCategory $rawType",
+                    )
+                )
+            }
+            return out
+        }
     }
 
     private fun queryOverpassNearbyName(name: String, lat: Double, lon: Double): ScrapedPlace? {
@@ -469,9 +966,9 @@ class BusinessLeadExtractor {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use
                     val elements = JSONObject(resp.body?.string().orEmpty()).optJSONArray("elements") ?: return@use
-                    val best = parseOverpassElements(elements)
-                        .maxByOrNull { (if (it.phone.isNotBlank()) 4 else 0) + (if (it.email.isNotBlank()) 2 else 0) }
-                    if (best != null) return best
+                    val best = parseOverpassElements(elements, "")
+                        .maxByOrNull { (if (it.place.phone.isNotBlank()) 4 else 0) + (if (it.place.email.isNotBlank()) 2 else 0) }
+                    if (best != null) return best.place
                 }
             } catch (_: Exception) {
             }
@@ -479,8 +976,8 @@ class BusinessLeadExtractor {
         return null
     }
 
-    private fun parseOverpassElements(elements: JSONArray): List<ScrapedPlace> {
-        val list = mutableListOf<ScrapedPlace>()
+    private fun parseOverpassElements(elements: JSONArray, fallbackCity: String): List<CandidatePlace> {
+        val list = mutableListOf<CandidatePlace>()
         for (i in 0 until elements.length()) {
             val el = elements.optJSONObject(i) ?: continue
             val tags = el.optJSONObject("tags") ?: continue
@@ -492,8 +989,9 @@ class BusinessLeadExtractor {
             val lon = el.optDouble("lon").takeIf { !it.isNaN() }
                 ?: el.optJSONObject("center")?.optDouble("lon")?.takeIf { !it.isNaN() }
 
-            val category = listOf("amenity", "shop", "craft", "office", "leisure", "tourism")
-                .firstNotNullOfOrNull { key -> tags.optString(key, "").takeIf { it.isNotBlank() } }
+            val rawCategoryTokens = listOf("amenity", "shop", "craft", "office", "leisure", "tourism", "sport")
+                .mapNotNull { key -> tags.optString(key, "").takeIf { it.isNotBlank() } }
+            val category = rawCategoryTokens.firstOrNull()
                 ?.replace('_', ' ')
                 ?.replaceFirstChar { it.uppercase() }
                 .orEmpty()
@@ -511,83 +1009,41 @@ class BusinessLeadExtractor {
             val address = buildString {
                 val house = tags.optString("addr:housenumber", "").trim()
                 val street = firstNonBlankTag(tags, "addr:street", "addr:place", "addr:full")
-                val suburb = tags.optString("addr:suburb", "").trim()
-                val city = firstNonBlankTag(tags, "addr:city", "addr:town", "addr:village")
+                val locality = firstNonBlankTag(tags, "addr:neighbourhood", "addr:quarter", "addr:suburb", "addr:locality")
+                val city = firstNonBlankTag(tags, "addr:city", "addr:town", "addr:village", "addr:district")
                 val state = tags.optString("addr:state", "").trim()
                 val postcode = tags.optString("addr:postcode", "").trim()
                 val streetLine = listOf(house, street).filter { it.isNotBlank() }.joinToString(" ")
-                val cityLine = listOf(city.ifBlank { suburb }, state, postcode).filter { it.isNotBlank() }.joinToString(" ")
-                append(listOf(streetLine, cityLine).filter { it.isNotBlank() }.joinToString(", "))
-            }
-
-            val mapsUrl = if (lat != null && lon != null) {
-                "https://www.google.com/maps/search/?api=1&query=$lat,$lon"
-            } else {
-                "https://www.google.com/maps/search/?api=1&query=${URLEncoder.encode("$name $address", "UTF-8")}"
+                val areaLine = listOf(locality, city, state, postcode)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(", ")
+                val assembled = listOf(streetLine, areaLine).filter { it.isNotBlank() }.joinToString(", ")
+                append(assembled.ifBlank { fallbackCity })
             }
 
             list.add(
-                ScrapedPlace(
-                    uid = "osm_${el.optLong("id", i.toLong())}",
-                    name = name,
-                    category = category,
-                    contact = contact,
-                    phone = phone,
-                    email = email,
-                    address = address,
-                    website = website,
-                    hours = hours,
-                    mapsUrl = mapsUrl,
-                    selected = true,
-                )
-            )
-        }
-        return list
-    }
-
-    private fun queryNominatimSearch(query: String, limit: Int): List<ScrapedPlace> {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&extratags=1&limit=$limit&q=$encoded"
-        val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            val arr = JSONArray(resp.body?.string().orEmpty())
-            val out = mutableListOf<ScrapedPlace>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val name = obj.optString("name", "").trim()
-                    .ifBlank { obj.optString("display_name", "").substringBefore(',').trim() }
-                if (name.isBlank()) continue
-                val extra = obj.optJSONObject("extratags")
-                val lat = obj.optString("lat").toDoubleOrNull()
-                val lon = obj.optString("lon").toDoubleOrNull()
-                val phone = extra?.let { extractOsmPhone(it) }.orEmpty()
-                val email = extra?.let { firstNonBlankTag(it, "email", "contact:email") }.orEmpty()
-                val contact = extra?.let { firstNonBlankTag(it, "contact:person", "operator", "owner") }
-                    ?.takeIf { !it.equals(name, ignoreCase = true) }
-                    .orEmpty()
-                val website = extra?.let { extractOsmWebsite(it) }.orEmpty()
-                val hours = extra?.optString("opening_hours", "")?.trim().orEmpty()
-                val type = obj.optString("type", "").replace('_', ' ').replaceFirstChar { it.uppercase() }
-                val address = obj.optString("display_name", "").substringAfter(',', "").trim()
-                out.add(
-                    ScrapedPlace(
-                        uid = "nom_${obj.optLong("place_id", i.toLong())}",
+                CandidatePlace(
+                    place = ScrapedPlace(
+                        uid = "osm_${el.optLong("id", i.toLong())}",
                         name = name,
-                        category = type,
+                        category = category,
                         contact = contact,
                         phone = phone,
                         email = email,
                         address = address,
                         website = website,
                         hours = hours,
-                        mapsUrl = if (lat != null && lon != null) "https://www.google.com/maps/search/?api=1&query=$lat,$lon" else "",
+                        mapsUrl = buildGoogleMapsVerifyUrl(name, address, fallbackCity),
                         selected = true,
-                    )
+                    ),
+                    lat = lat,
+                    lon = lon,
+                    rawTypeTags = rawCategoryTokens.joinToString(" "),
                 )
-            }
-            return out
+            )
         }
+        return list
     }
 
     private fun reverseEnrich(lat: Double, lon: Double, fallbackName: String): ScrapedPlace? {
@@ -598,6 +1054,7 @@ class BusinessLeadExtractor {
             val obj = JSONObject(resp.body?.string().orEmpty())
             val extra = obj.optJSONObject("extratags")
             val name = obj.optString("name", "").ifBlank { fallbackName }
+            val address = obj.optString("display_name", "")
             return ScrapedPlace(
                 uid = "rev_${obj.optLong("place_id", 0L)}",
                 name = name,
@@ -607,14 +1064,163 @@ class BusinessLeadExtractor {
                     .orEmpty(),
                 phone = extra?.let { extractOsmPhone(it) }.orEmpty(),
                 email = extra?.let { firstNonBlankTag(it, "email", "contact:email") }.orEmpty(),
-                address = obj.optString("display_name", ""),
+                address = address,
                 website = extra?.let { extractOsmWebsite(it) }.orEmpty(),
                 hours = extra?.optString("opening_hours", "")?.trim().orEmpty(),
-                mapsUrl = "https://www.google.com/maps/search/?api=1&query=$lat,$lon",
+                mapsUrl = buildGoogleMapsVerifyUrl(name, address),
                 selected = true,
             )
         }
     }
+}
+
+private fun mergeCandidates(primary: CandidatePlace, secondary: CandidatePlace): CandidatePlace {
+    val p1 = primary.place
+    val p2 = secondary.place
+    val bestAddress = when {
+        p1.address.length >= p2.address.length -> p1.address
+        else -> p2.address
+    }
+    return CandidatePlace(
+        place = p1.copy(
+            category = p1.category.ifBlank { p2.category },
+            contact = p1.contact.ifBlank { p2.contact },
+            phone = p1.phone.ifBlank { p2.phone },
+            email = p1.email.ifBlank { p2.email },
+            address = bestAddress,
+            website = p1.website.ifBlank { p2.website },
+            hours = p1.hours.ifBlank { p2.hours },
+        ),
+        lat = primary.lat ?: secondary.lat,
+        lon = primary.lon ?: secondary.lon,
+        rawTypeTags = "${primary.rawTypeTags} ${secondary.rawTypeTags}".trim(),
+    )
+}
+
+fun normalizeLocationQuery(raw: String): String {
+    return raw.trim()
+        .replace(Regex("\\s*,\\s*"), ", ")
+        .replace(Regex("\\s+"), " ")
+}
+
+fun buildLocationQueryCandidates(raw: String): List<String> {
+    val normalized = normalizeLocationQuery(raw)
+    if (normalized.isBlank()) return emptyList()
+
+    val candidates = LinkedHashSet<String>()
+    val firstSegment = normalized.substringBefore(',').trim()
+    val remainder = normalized.substringAfter(',', "").trim()
+
+    val firstLower = firstSegment.lowercase()
+    val aliases = CITY_ALIASES.entries
+        .firstOrNull { (alias, _) -> firstLower == alias }
+        ?.value
+        .orEmpty()
+
+    if (aliases.isNotEmpty()) {
+        aliases.forEach { canonical ->
+            if (remainder.isNotBlank()) candidates.add("$canonical, $remainder")
+            candidates.add(canonical)
+            if (remainder.isBlank()) candidates.add("$canonical, India")
+        }
+    }
+
+    candidates.add(normalized)
+    if (remainder.isNotBlank() && firstSegment.isNotBlank()) {
+        candidates.add(firstSegment)
+    }
+
+    return candidates.toList()
+}
+
+fun buildGoogleMapsVerifyUrl(
+    name: String,
+    address: String,
+    fallbackCity: String = "",
+): String {
+    val cleanName = name.trim()
+    val cleanLoc = address.trim().ifBlank { fallbackCity.trim() }
+    val parts = buildList {
+        if (cleanName.isNotBlank()) add(cleanName)
+        if (cleanLoc.isNotBlank() && !cleanLoc.startsWith(cleanName, ignoreCase = true)) {
+            add(cleanLoc)
+        }
+    }
+    val query = parts.joinToString(", ").ifBlank { "business" }
+    return "https://www.google.com/maps/search/?api=1&query=${URLEncoder.encode(query, "UTF-8")}"
+}
+
+private fun buildNicheRegexTerms(niche: String): List<String> {
+    val lower = niche.lowercase()
+    val matchedSynonyms = NICHE_SYNONYMS.entries
+        .filter { lower.contains(it.key) }
+        .flatMap { it.value }
+    val words = lower.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+    return (matchedSynonyms + words)
+        .map { it.replace(Regex("[^a-zA-Z0-9' ]"), "").trim() }
+        .filter { it.length >= 3 }
+        .distinct()
+        .take(10)
+}
+
+fun computeBusinessRelevanceScore(
+    name: String,
+    category: String,
+    rawTypeTags: String = "",
+    niche: String,
+    hasPhone: Boolean,
+    hasEmail: Boolean,
+    hasWebsite: Boolean,
+    hasStreetAddress: Boolean,
+    distanceKm: Double?,
+): Int {
+    val nameLower = name.lowercase()
+    val nicheLower = niche.lowercase()
+    val synonyms = buildNicheRegexTerms(niche)
+    val isGymSearch = nicheLower.contains("gym") || nicheLower.contains("fitness")
+
+    var score = 0
+    val nameMatchesNiche = synonyms.any { term -> nameLower.contains(term) }
+    if (nameMatchesNiche) score += 10
+
+    val tagAndCatLower = "${category.lowercase()} ${rawTypeTags.lowercase()}"
+    if (tagAndCatLower.contains("fitness") || tagAndCatLower.contains("gym") ||
+        synonyms.any { term -> tagAndCatLower.contains(term) }
+    ) {
+        score += 5
+    }
+
+    if (isGymSearch && !nameMatchesNiche) {
+        if (GYM_NEGATIVE_WORDS.any { neg -> nameLower.contains(neg) }) {
+            score -= 15
+        }
+    }
+
+    if (hasPhone) score += 8
+    if (hasEmail) score += 5
+    if (hasWebsite) score += 4
+    if (hasStreetAddress) score += 3
+    if (distanceKm != null) {
+        score += when {
+            distanceKm <= 4.0 -> 4
+            distanceKm <= 10.0 -> 2
+            else -> 0
+        }
+    }
+    return score
+}
+
+private fun normalizeNameKey(name: String): String {
+    return name.lowercase().replace(Regex("[^a-z0-9]"), "")
+}
+
+private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val r = 6371.0
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLon = Math.toRadians(lon2 - lon1)
+    val a = sin(dLat / 2).pow(2) +
+        cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
+    return 2 * r * atan2(sqrt(a), sqrt(1 - a))
 }
 
 private fun firstNonBlankTag(tags: JSONObject, vararg keys: String): String {
@@ -675,26 +1281,62 @@ private fun normalizeHttpsMapsUrl(url: String): String {
     }
 }
 
-private fun extractBestPhone(text: String): String {
+fun extractBestPhone(text: String): String {
     val telHref = TEL_HREF_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
     if (!telHref.isNullOrBlank() && telHref.count(Char::isDigit) >= 7) {
         return decodeHtmlEntities(telHref)
     }
-    return text.lines()
+    val jsonTel = JSON_TELEPHONE_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
+    if (!jsonTel.isNullOrBlank() && jsonTel.count(Char::isDigit) in 7..15) {
+        return decodeHtmlEntities(jsonTel)
+    }
+
+    val plainText = if (text.contains("<html", ignoreCase = true) || text.contains("<body", ignoreCase = true) || text.contains("<script", ignoreCase = true)) {
+        text.replace(SCRIPT_STYLE_REGEX, " ")
+            .replace(HTML_TAG_REGEX, "\n")
+    } else {
+        text
+    }
+
+    return plainText.lines()
         .flatMap { line ->
             val cleaned = line.replace(PHONE_PREFIX_REGEX, "")
             PHONE_REGEX.findAll(cleaned).map { it.value.trim() }
         }
         .firstOrNull { candidate ->
-            val digits = candidate.count(Char::isDigit)
-            val looksLikePhone = candidate.contains('+') || candidate.contains('-') ||
-                candidate.contains('(') || candidate.contains(' ')
-            digits in 7..15 && looksLikePhone
+            isValidExtractedPhone(candidate)
         }
         .orEmpty()
 }
 
+private fun isValidExtractedPhone(candidate: String): Boolean {
+    if (candidate.contains('.')) return false // avoid coords or decimals
+    val digitsOnly = candidate.filter(Char::isDigit)
+    val count = digitsOnly.length
+    if (count !in 7..15) return false
+
+    val hasFormatting = candidate.contains('+') || candidate.contains('-') ||
+        candidate.contains('(') || candidate.contains(' ')
+    if (hasFormatting) {
+        // Avoid YYYY-MM-DD style dates
+        if (candidate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) return false
+        return true
+    }
+
+    // Accept unformatted Indian 10-digit mobile numbers & 0-prefixed STD landlines & 91-prefixed mobiles
+    return digitsOnly.matches(Regex("^[6-9]\\d{9}$")) ||
+        digitsOnly.matches(Regex("^0\\d{9,10}$")) ||
+        digitsOnly.matches(Regex("^91[6-9]\\d{9}$"))
+}
+
 private fun extractBestEmail(text: String): String {
+    val mailto = MAILTO_HREF_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
+    if (!mailto.isNullOrBlank()) {
+        val domain = mailto.substringAfter('@', "").lowercase()
+        if (domain.isNotBlank() && domain !in IGNORED_EMAIL_DOMAINS) {
+            return mailto
+        }
+    }
     return EMAIL_REGEX.findAll(text)
         .map { it.value.trim() }
         .firstOrNull { email ->
@@ -703,7 +1345,8 @@ private fun extractBestEmail(text: String): String {
                 domain !in IGNORED_EMAIL_DOMAINS &&
                 !domain.endsWith(".png") &&
                 !domain.endsWith(".jpg") &&
-                !domain.endsWith(".webp")
+                !domain.endsWith(".webp") &&
+                !domain.endsWith(".svg")
         }
         .orEmpty()
 }
@@ -754,10 +1397,10 @@ fun extractDetailsFromMapsHtml(html: String): ParsedMapsUrlInfo {
                 hours.isBlank() && HOURS_HINT_REGEX.containsMatchIn(part) -> {
                     hours = part
                 }
-                address.isBlank() && (part.any(Char::isDigit) || part.contains(',')) && !part.startsWith("$") -> {
+                address.isBlank() && (part.any(Char::isDigit) || part.contains(',')) && !part.startsWith("$") && !part.startsWith("₹") -> {
                     address = part
                 }
-                category.isBlank() && !part.startsWith("$") && !part.contains("★") &&
+                category.isBlank() && !part.startsWith("$") && !part.startsWith("₹") && !part.contains("★") &&
                     !part.equals(name, true) && part.length in 2..40 && !part.any(Char::isDigit) -> {
                     category = part
                 }
@@ -891,16 +1534,16 @@ fun parsePastedGoogleMapsText(rawText: String): List<ScrapedPlace> {
             }
 
             val firstSegment = ln.substringBefore('·').substringBefore('⋅').trim()
-            if (HOURS_HINT_REGEX.matches(firstSegment) && !ln.contains('$') && !RATING_REGEX.containsMatchIn(ln)) {
+            if (HOURS_HINT_REGEX.matches(firstSegment) && !ln.contains('$') && !ln.contains('₹') && !RATING_REGEX.containsMatchIn(ln)) {
                 if (hours.isBlank()) hours = ln
             } else if (ln.contains('·') || ln.contains('⋅')) {
                 val parts = ln.split('·', '⋅').map { it.trim() }.filter { it.isNotBlank() }
                 parts.forEach { part ->
                     when {
                         HOURS_HINT_REGEX.containsMatchIn(part) && hours.isBlank() -> hours = part
-                        !part.contains('$') && !part.matches(Regex("^[1-5]\\.\\d.*")) &&
+                        !part.contains('$') && !part.contains('₹') && !part.matches(Regex("^[1-5]\\.\\d.*")) &&
                             (part.any(Char::isDigit) || part.contains(',')) && address.isBlank() -> address = part
-                        !part.contains('$') && !part.matches(Regex("^[1-5]\\.\\d.*")) &&
+                        !part.contains('$') && !part.contains('₹') && !part.matches(Regex("^[1-5]\\.\\d.*")) &&
                             !part.any(Char::isDigit) && category.isBlank() -> category = part
                     }
                 }
@@ -930,7 +1573,7 @@ fun parsePastedGoogleMapsText(rawText: String): List<ScrapedPlace> {
                     website = website,
                     rating = rating,
                     hours = hours,
-                    mapsUrl = "https://www.google.com/maps/search/?api=1&query=${URLEncoder.encode("$nameLine $address", "UTF-8")}",
+                    mapsUrl = buildGoogleMapsVerifyUrl(nameLine, address),
                     selected = true,
                 )
             )

@@ -18,6 +18,10 @@ import com.example.data.LeadDraft
 import com.example.data.LeadFilter
 import com.example.data.LeadStatus
 import com.example.ocr.parseCardOcrText
+import com.example.scraper.buildGoogleMapsVerifyUrl
+import com.example.scraper.buildLocationQueryCandidates
+import com.example.scraper.computeBusinessRelevanceScore
+import com.example.scraper.extractBestPhone
 import com.example.scraper.extractCoordsAndNameFromMapsUrl
 import com.example.scraper.extractDetailsFromMapsHtml
 import com.example.scraper.parsePastedGoogleMapsText
@@ -220,7 +224,7 @@ class CrmLogicTest {
             appSha1 = "AA:BB:CC:DD",
         )
         assertTrue(cancelShaMismatchMsg.contains("AA:BB:CC:DD"))
-        assertTrue(cancelShaMismatchMsg.contains("Firebase Console"))
+        assertTrue(cancelShaMismatchMsg.contains("com.aistudio.freelancecrm.rqtvmk"))
     }
 
     @Test
@@ -283,5 +287,55 @@ class CrmLogicTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("quick_dial_button_lead_1").assertExists()
         composeRule.onNodeWithTag("save_gmail_contact_button_lead_1").assertExists()
+    }
+
+    @Test
+    fun locationNormalization_andVerifyMapsUrl_workForIndianCities() {
+        val candidates = buildLocationQueryCandidates("Pondycherry,India")
+        assertTrue(candidates.any { it.equals("Puducherry, India", ignoreCase = true) })
+        assertTrue(candidates.any { it.equals("Pondicherry, India", ignoreCase = true) })
+        assertTrue(candidates.any { it.equals("Pondycherry, India", ignoreCase = true) })
+
+        val verifyUrl = buildGoogleMapsVerifyUrl(
+            name = "Cult.Fit",
+            address = "Anna Nagar, Chennai",
+            fallbackCity = "Chennai, Tamil Nadu",
+        )
+        assertTrue(verifyUrl.startsWith("https://www.google.com/maps/search/?api=1&query="))
+        assertTrue(verifyUrl.contains("Cult.Fit"))
+        assertTrue(verifyUrl.contains("Chennai"))
+        assertFalse(verifyUrl.contains("13.08"))
+    }
+
+    @Test
+    fun indianPhoneExtraction_andGymRelevanceFiltering_behaveAccurately() {
+        assertEquals("9840123456", extractBestPhone("Call 9840123456 · Pincode 605001"))
+        assertEquals("", extractBestPhone("Pincode 605001, coords 11.9416, 79.8083"))
+        assertEquals("+91 98401 23456", extractBestPhone("Fitness Studio\n+91 98401 23456"))
+
+        val gymScore = computeBusinessRelevanceScore(
+            name = "Shape Up Gym",
+            category = "Fitness centre",
+            rawTypeTags = "leisure fitness_centre",
+            niche = "gyms",
+            hasPhone = false,
+            hasEmail = false,
+            hasWebsite = false,
+            hasStreetAddress = true,
+            distanceKm = 3.0,
+        )
+        val academyScore = computeBusinessRelevanceScore(
+            name = "Penguin Sports Academy",
+            category = "Fitness centre",
+            rawTypeTags = "leisure fitness_centre",
+            niche = "gyms",
+            hasPhone = false,
+            hasEmail = false,
+            hasWebsite = false,
+            hasStreetAddress = false,
+            distanceKm = 8.0,
+        )
+        assertTrue(gymScore > 10)
+        assertTrue(academyScore <= -5)
     }
 }
