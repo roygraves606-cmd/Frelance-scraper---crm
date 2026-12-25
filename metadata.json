@@ -1,0 +1,6 @@
+{
+  "name": "Freelance CRM",
+  "description": "Personal lead tracker for freelancers with Gemini AI card scanning, smart outreach drafts, cloud sync, and Google Maps business finder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

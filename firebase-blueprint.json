@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "Lead": {
+      "title": "Lead",
+      "description": "A freelance business lead tracked in the CRM.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching request.auth.uid"
+        },
+        "name": {
+          "type": "string",
+          "description": "Business name"
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number"
+        },
+        "address": {
+          "type": "string",
+          "description": "Street and city address"
+        },
+        "contact": {
+          "type": "string",
+          "description": "Contact person name"
+        },
+        "email": {
+          "type": "string",
+          "description": "Contact email address"
+        },
+        "serviceOffered": {
+          "type": "string",
+          "description": "Service or gig pitched"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "approached", "noreply", "rejected", "accepted"],
+          "description": "CRM pipeline status"
+        },
+        "followup": {
+          "type": "string",
+          "description": "Follow-up date in YYYY-MM-DD format"
+        },
+        "notes": {
+          "type": "string",
+          "description": "Call logs, pricing, and lead notes"
+        },
+        "website": {
+          "type": "string",
+          "description": "Business website URL"
+        },
+        "source": {
+          "type": "string",
+          "description": "Lead origin such as manual, ai_scan, gmap_scraper, or backup_import"
+        },
+        "rating": {
+          "type": "string",
+          "description": "Google Maps rating summary"
+        },
+        "aiPitch": {
+          "type": "string",
+          "description": "Gemini-generated outreach pitch draft"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "name", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "User-owned business leads stored under their authenticated user profile"
+    }
+  }
+}

@@ -1,0 +1,86 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidLeadStatus(status) {
+      return status in ['new', 'approached', 'noreply', 'rejected', 'accepted'];
+    }
+
+    function isValidLead(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             isValidLeadStatus(data.status) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+             (!('contact' in data) || (data.contact is string && data.contact.size() <= 120)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('serviceOffered' in data) || (data.serviceOffered is string && data.serviceOffered.size() <= 160)) &&
+             (!('followup' in data) || (data.followup is string && data.followup.size() <= 20)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000)) &&
+             (!('website' in data) || (data.website is string && data.website.size() <= 300)) &&
+             (!('source' in data) || (data.source is string && data.source.size() <= 40)) &&
+             (!('rating' in data) || (data.rating is string && data.rating.size() <= 40)) &&
+             (!('aiPitch' in data) || (data.aiPitch is string && data.aiPitch.size() <= 4000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/leads/{leadId} {
+      allow get: if isOwner(userId) && isValidId(leadId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(leadId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'name', 'phone', 'address', 'contact', 'email',
+                         'serviceOffered', 'status', 'followup', 'notes', 'website',
+                         'source', 'rating', 'aiPitch', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidLead(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(leadId) &&
+                       isValidLead(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['aiPitch', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'phone', 'address', 'contact', 'email',
+                           'serviceOffered', 'status', 'followup', 'notes', 'website',
+                           'source', 'rating', 'aiPitch', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(leadId);
+    }
+  }
+}

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Freelance CRM</string>
+    <string name="tab_leads">Leads</string>
+    <string name="tab_gmap_scraper">Lead Finder</string>
+    <string name="tab_ai_coach">AI Coach</string>
+    <string name="add_lead">Add lead</string>
+    <string name="scan_card">Scan</string>
+    <string name="search_hint">Search name, phone, address, notes…</string>
+    <string name="backup_restore">Backup / Restore</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="auth_headline">Your Freelance Lead Studio</string>
+    <string name="auth_subhead">Track business leads, scan cards offline with ML Kit OCR, and extract local business details without a map UI.</string>
+    <string name="empty_leads_title">No leads yet</string>
+    <string name="empty_leads_subtitle">Tap “+ Add lead”, scan a card with on-device ML Kit OCR, or extract local businesses in Lead Finder.</string>
+    <string name="empty_search_title">No leads match</string>
+    <string name="empty_search_subtitle">Try clearing your search filter or switching pipeline stages.</string>
+    <string name="gmap_scrape_cta">Extract Business Leads</string>
+    <string name="gmap_ai_parse_cta">AI Parse View</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
+    <string name="delete">Delete</string>
+    <string name="delete_confirm">Tap again to confirm</string>
+</resources>
