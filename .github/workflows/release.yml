@@ -117,6 +117,13 @@ jobs:
           name: freelance-crm-apks
           path: release-artifacts/*.apk
 
+      - name: Print Signing Fingerprints
+        id: fingerprints
+        shell: bash
+        run: |
+          RELEASE_SHA1=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias upload 2>/dev/null | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//')
+          echo "release_sha1=${RELEASE_SHA1}" >> "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -126,6 +133,10 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+          body: |
+            ### Which APK should I install?
+            - **FreelanceCRM-debug.apk (Recommended for direct install):** Pre-configured with the registered Firebase SHA-1 so Google Sign-In works immediately.
+            - **FreelanceCRM-release.apk:** Signed with key SHA-1 `${{ steps.fingerprints.outputs.release_sha1 }}`. Register this SHA-1 in Firebase Console (or configure `KEYSTORE_BASE64` secret) for Google Sign-In.
           files: |
             release-artifacts/FreelanceCRM-release.apk
             release-artifacts/FreelanceCRM-debug.apk

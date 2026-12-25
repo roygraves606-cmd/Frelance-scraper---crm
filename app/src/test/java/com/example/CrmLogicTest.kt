@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.PITCH_PRIMARY_MODEL
@@ -214,6 +215,12 @@ class CrmLogicTest {
         assertTrue(noCredMsg.contains("Google account", ignoreCase = true))
         val devErrMsg = formatGoogleSignInError(IllegalStateException("[28444] Developer console is not set up correctly"))
         assertTrue(devErrMsg.contains("SHA-1", ignoreCase = true))
+        val cancelShaMismatchMsg = formatGoogleSignInError(
+            GetCredentialCancellationException("activity is cancelled by the user"),
+            appSha1 = "AA:BB:CC:DD",
+        )
+        assertTrue(cancelShaMismatchMsg.contains("AA:BB:CC:DD"))
+        assertTrue(cancelShaMismatchMsg.contains("FreelanceCRM-debug.apk"))
     }
 
     @Test
