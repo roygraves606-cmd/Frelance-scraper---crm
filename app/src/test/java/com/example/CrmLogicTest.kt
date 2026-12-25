@@ -220,7 +220,7 @@ class CrmLogicTest {
             appSha1 = "AA:BB:CC:DD",
         )
         assertTrue(cancelShaMismatchMsg.contains("AA:BB:CC:DD"))
-        assertTrue(cancelShaMismatchMsg.contains("FreelanceCRM-debug.apk"))
+        assertTrue(cancelShaMismatchMsg.contains("Firebase Console"))
     }
 
     @Test

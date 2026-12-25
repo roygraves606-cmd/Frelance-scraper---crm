@@ -51,9 +51,11 @@ jobs:
             echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 --decode > app/google-services.json
           fi
 
-          # Prepare debug.keystore
+          # Prepare debug.keystore (use GitHub secret first, then repo debug.keystore.base64)
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+            if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
+              echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > debug.keystore
+            elif [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
               base64 --decode debug.keystore.base64 > debug.keystore
             else
               keytool -genkeypair -v -keystore debug.keystore \
@@ -121,8 +123,16 @@ jobs:
         id: fingerprints
         shell: bash
         run: |
+          DEBUG_SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//')
+          DEBUG_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//')
           RELEASE_SHA1=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias upload 2>/dev/null | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//')
-          echo "release_sha1=${RELEASE_SHA1}" >> "$GITHUB_OUTPUT"
+          RELEASE_SHA256=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias upload 2>/dev/null | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//')
+          {
+            echo "debug_sha1=${DEBUG_SHA1}"
+            echo "debug_sha256=${DEBUG_SHA256}"
+            echo "release_sha1=${RELEASE_SHA1}"
+            echo "release_sha256=${RELEASE_SHA256}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
@@ -134,9 +144,10 @@ jobs:
           prerelease: false
           generate_release_notes: true
           body: |
-            ### Which APK should I install?
-            - **FreelanceCRM-debug.apk (Recommended for direct install):** Pre-configured with the registered Firebase SHA-1 so Google Sign-In works immediately.
-            - **FreelanceCRM-release.apk:** Signed with key SHA-1 `${{ steps.fingerprints.outputs.release_sha1 }}`. Register this SHA-1 in Firebase Console (or configure `KEYSTORE_BASE64` secret) for Google Sign-In.
+            ### Signing Fingerprints for Google Sign-In
+            - **FreelanceCRM-debug.apk**: SHA-1 `${{ steps.fingerprints.outputs.debug_sha1 }}` | SHA-256 `${{ steps.fingerprints.outputs.debug_sha256 }}`
+            - **FreelanceCRM-release.apk**: SHA-1 `${{ steps.fingerprints.outputs.release_sha1 }}` | SHA-256 `${{ steps.fingerprints.outputs.release_sha256 }}`
+            If Google Sign-In cancels after choosing an email, add the APK's SHA-1 & SHA-256 to Firebase Console (or configure `DEBUG_KEYSTORE_BASE64` / `KEYSTORE_BASE64` GitHub Secrets, or install the APK built directly from AI Studio).
           files: |
             release-artifacts/FreelanceCRM-release.apk
             release-artifacts/FreelanceCRM-debug.apk
