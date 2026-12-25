@@ -8,6 +8,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build APK and Test
@@ -31,13 +34,34 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Configure Android SDK local.properties
+      - name: Configure environment files
         run: |
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          touch .env
 
-      - name: Generate local upload keystore for CI
+      - name: Setup signing keystores for CI
         run: |
-          keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug, O=Android, C=US"
+          # Restore debug.keystore if missing
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            echo "Decoding debug.keystore from base64..."
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
+          # Setup upload keystore: generate only if missing, or recreate if invalid
+          if [ ! -f my-upload-key.jks ]; then
+            echo "Generating my-upload-key.jks..."
+            keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug, O=Android, C=US"
+          else
+            echo "my-upload-key.jks already exists in repository."
+            # Verify alias and password work; if not, recreate cleanly
+            if ! keytool -list -keystore my-upload-key.jks -storepass android -alias upload > /dev/null 2>&1; then
+              echo "Recreating corrupted or mismatched upload keystore..."
+              rm -f my-upload-key.jks
+              keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug, O=Android, C=US"
+            else
+              echo "Keystore verified successfully."
+            fi
+          fi
 
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest
@@ -64,6 +88,8 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download Debug APK
         uses: actions/download-artifact@v4
