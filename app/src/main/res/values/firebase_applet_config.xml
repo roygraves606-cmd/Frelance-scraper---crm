@@ -2,4 +2,10 @@
 <resources>
     <string name="firestore_database_id" translatable="false">ai-studio-android-a692977e-f9e0-44ea-a59c-c93b435a3d3d</string>
     <string name="recaptcha_site_key" translatable="false">6Lfb3U8uAAAAAMTzYPfXKsFmltPeVSuqzIyJcPjY</string>
+    <string name="default_web_client_id" translatable="false">852273729478-bffj0vn8aj6skn1kdnm2dmhs38d809t4.apps.googleusercontent.com</string>
+    <string name="gcm_defaultSenderId" translatable="false">852273729478</string>
+    <string name="google_api_key" translatable="false">AIzaSyAjeyIBS8u2kJh-3zTmbiU4c1d19ITW1xY</string>
+    <string name="google_app_id" translatable="false">1:852273729478:android:746794b4aba1e457da2cc7</string>
+    <string name="google_storage_bucket" translatable="false">gen-lang-client-0720122470.firebasestorage.app</string>
+    <string name="project_id" translatable="false">gen-lang-client-0720122470</string>
 </resources>

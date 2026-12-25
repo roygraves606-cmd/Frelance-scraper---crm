@@ -47,6 +47,12 @@ jobs:
             base64 -d debug.keystore.base64 > debug.keystore
           fi
 
+          # Restore google-services.json if missing
+          if [ ! -f app/google-services.json ] && [ -f app/google-services.json.base64 ]; then
+            echo "Decoding app/google-services.json from base64..."
+            base64 -d app/google-services.json.base64 > app/google-services.json
+          fi
+
           # Setup upload keystore: generate only if missing, or recreate if invalid
           if [ ! -f my-upload-key.jks ]; then
             echo "Generating my-upload-key.jks..."
