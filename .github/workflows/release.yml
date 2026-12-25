@@ -12,6 +12,10 @@ jobs:
   build:
     name: Build APK and Test
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+      STORE_PASSWORD: android
+      KEY_PASSWORD: android
 
     steps:
       - name: Checkout repository
@@ -27,6 +31,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Configure Android SDK local.properties
+        run: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+
       - name: Generate local upload keystore for CI
         run: |
           keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug, O=Android, C=US"
@@ -38,10 +46,6 @@ jobs:
         run: ./gradlew :app:assembleDebug
 
       - name: Build Release APK
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: android
-          KEY_PASSWORD: android
         run: ./gradlew :app:assembleRelease
 
       - name: Upload Debug APK
