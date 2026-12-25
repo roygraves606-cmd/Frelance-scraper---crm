@@ -34,9 +34,11 @@ class CrmLogicTest {
 
     @Before
     fun initFirebaseIfNeeded() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        runCatching {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
         }
     }
 

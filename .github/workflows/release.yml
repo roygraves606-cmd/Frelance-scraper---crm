@@ -24,11 +24,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
 
       - name: Grant execute permission for gradlew
@@ -36,38 +36,55 @@ jobs:
 
       - name: Configure environment files
         run: |
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          if [ -n "$ANDROID_HOME" ]; then
+            echo "sdk.dir=$ANDROID_HOME" > local.properties
+          fi
           touch .env
 
       - name: Setup signing keystores for CI
         run: |
-          # Restore debug.keystore if missing
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            echo "Decoding debug.keystore from base64..."
-            base64 -d debug.keystore.base64 > debug.keystore
+          # Ensure debug.keystore exists for debug signingConfig
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              echo "Decoding debug.keystore from base64..."
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              echo "Generating standard debug.keystore for CI..."
+              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          else
+            echo "Existing debug.keystore verified."
           fi
 
-          # Restore google-services.json if missing
+          # Ensure upload keystore exists for release signingConfig
+          if [ ! -f my-upload-key.jks ] || ! keytool -list -keystore my-upload-key.jks -storepass android -alias upload > /dev/null 2>&1; then
+            echo "Generating signing keystore my-upload-key.jks..."
+            rm -f my-upload-key.jks
+            keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+          else
+            echo "Keystore my-upload-key.jks verified successfully."
+          fi
+
+          # Ensure google-services.json exists if base64 backup is present
           if [ ! -f app/google-services.json ] && [ -f app/google-services.json.base64 ]; then
             echo "Decoding app/google-services.json from base64..."
             base64 -d app/google-services.json.base64 > app/google-services.json
           fi
 
-          # Setup upload keystore: generate only if missing, or recreate if invalid
-          if [ ! -f my-upload-key.jks ]; then
-            echo "Generating my-upload-key.jks..."
-            keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug, O=Android, C=US"
-          else
-            echo "my-upload-key.jks already exists in repository."
-            # Verify alias and password work; if not, recreate cleanly
-            if ! keytool -list -keystore my-upload-key.jks -storepass android -alias upload > /dev/null 2>&1; then
-              echo "Recreating corrupted or mismatched upload keystore..."
-              rm -f my-upload-key.jks
-              keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug, O=Android, C=US"
-            else
-              echo "Keystore verified successfully."
-            fi
-          fi
+      - name: Build Release and Debug APKs
+        run: ./gradlew :app:assembleRelease :app:assembleDebug
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest
@@ -79,47 +96,31 @@ jobs:
           name: test-results
           path: app/build/reports/tests/testDebugUnitTest/
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
-
-      - name: Build Release APK
-        run: ./gradlew :app:assembleRelease
-
-      - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Upload Release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-apk
-          path: app/build/outputs/apk/release/app-release.apk
-
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Debug APK
-        uses: actions/download-artifact@v4
-        with:
-          name: debug-apk
-          path: outputs/debug
-
       - name: Download Release APK
         uses: actions/download-artifact@v4
         with:
           name: release-apk
           path: outputs/release
 
-      - name: Create GitHub Release and Upload APKs
+      - name: Download Debug APK
+        uses: actions/download-artifact@v4
+        with:
+          name: debug-apk
+          path: outputs/debug
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'Latest APK Release' }}
           files: |
-            outputs/debug/*.apk
             outputs/release/*.apk
+            outputs/debug/*.apk
           generate_release_notes: true
