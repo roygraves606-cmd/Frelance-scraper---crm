@@ -5,8 +5,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
+import androidx.credentials.exceptions.NoCredentialException
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.PITCH_PRIMARY_MODEL
 import com.example.auth.AuthScreen
+import com.example.auth.formatGoogleSignInError
 import com.example.contacts.buildContactPayload
 import com.example.contacts.normalizeDialPhone
 import com.example.data.Lead
@@ -202,6 +205,15 @@ class CrmLogicTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("google_sign_in_button")
             .assertExists()
+    }
+
+    @Test
+    fun pitchModelAndAuthErrors_areConfiguredCorrectly() {
+        assertEquals("gemma-4-e4b-it", PITCH_PRIMARY_MODEL)
+        val noCredMsg = formatGoogleSignInError(NoCredentialException("none"))
+        assertTrue(noCredMsg.contains("Google account", ignoreCase = true))
+        val devErrMsg = formatGoogleSignInError(IllegalStateException("[28444] Developer console is not set up correctly"))
+        assertTrue(devErrMsg.contains("SHA-1", ignoreCase = true))
     }
 
     @Test

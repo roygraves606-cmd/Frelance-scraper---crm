@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -202,18 +203,36 @@ fun AppNavigation(
         return
     }
 
-    val currentUser by resolvedAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = resolvedAuth.currentUser)
-    val user = currentUser
+    var currentUser by remember(resolvedAuth) { mutableStateOf(resolvedAuth.currentUser) }
+    DisposableEffect(resolvedAuth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        resolvedAuth.addAuthStateListener(listener)
+        currentUser = resolvedAuth.currentUser
+        onDispose {
+            resolvedAuth.removeAuthStateListener(listener)
+        }
+    }
 
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { })
+    val user = currentUser
+    val uid = user?.uid
+    if (user == null || uid.isNullOrBlank()) {
+        AuthScreen(
+            onAuthSuccess = {
+                currentUser = resolvedAuth.currentUser
+            },
+        )
     } else {
-        key(user.uid) {
+        key(uid) {
             FreelanceCrmScaffold(
-                currentUserId = user.uid,
+                currentUserId = uid,
                 userEmail = user.email.orEmpty(),
                 pendingSharedText = pendingSharedText,
                 onConsumeSharedText = onConsumeSharedText,
+                onSignedOut = {
+                    currentUser = resolvedAuth.currentUser
+                },
             )
         }
     }
@@ -226,6 +245,7 @@ fun FreelanceCrmScaffold(
     userEmail: String,
     pendingSharedText: String? = null,
     onConsumeSharedText: () -> Unit = {},
+    onSignedOut: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -473,7 +493,11 @@ fun FreelanceCrmScaffold(
                                 },
                                 onSignOutClick = {
                                     showAccountMenu = false
-                                    signOut(credentialManager = credentialManager, scope = scope)
+                                    signOut(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onSignOutComplete = onSignedOut,
+                                    )
                                 },
                             )
                         },

@@ -30,6 +30,7 @@ import kotlin.math.min
 
 private const val TAG = "GeminiCrmService"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+internal const val PITCH_PRIMARY_MODEL = "gemma-4-e4b-it"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
@@ -109,6 +110,15 @@ class GeminiCrmService {
         }
     }
 
+    private val primaryPitchModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PITCH_PRIMARY_MODEL,
+            generationConfig = generationConfig {
+                maxOutputTokens = 2048
+            },
+        )
+    }
+
     private val primaryTextModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = PRIMARY_MODEL,
@@ -166,23 +176,38 @@ class GeminiCrmService {
         return false
     }
 
+    private fun isModelUnavailableFailure(e: Exception): Boolean {
+        if (e !is ServerException) return false
+        val message = e.message.orEmpty().lowercase()
+        if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+            return false
+        }
+        return Regex("\\b404\\b").containsMatchIn(message) ||
+            "not found" in message ||
+            "not supported" in message
+    }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
+        primaryModelName: String = PRIMARY_MODEL,
+        allowModelUnavailableFallback: Boolean = false,
         block: suspend (GenerativeModel) -> T,
     ): T {
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model ($PRIMARY_MODEL) timed out; falling back to $FALLBACK_MODEL", e)
+            Log.w(TAG, "Primary model ($primaryModelName) timed out; falling back to $FALLBACK_MODEL", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            val shouldFallback = isTransientAiFailure(e) ||
+                (allowModelUnavailableFallback && isModelUnavailableFailure(e))
+            if (!shouldFallback) {
                 throw e
             }
-            Log.w(TAG, "Primary model ($PRIMARY_MODEL) hit transient error; falling back to $FALLBACK_MODEL", e)
+            Log.w(TAG, "Primary model ($primaryModelName) hit fallback-eligible error; falling back to $FALLBACK_MODEL", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
@@ -340,7 +365,12 @@ class GeminiCrmService {
         }
 
         val accumulated = StringBuilder()
-        runWithFallback(primaryTextModel, fallbackTextModel) { model ->
+        runWithFallback(
+            primary = primaryPitchModel,
+            fallback = fallbackTextModel,
+            primaryModelName = PITCH_PRIMARY_MODEL,
+            allowModelUnavailableFallback = true,
+        ) { model ->
             accumulated.clear()
             model.generateContentStream(prompt).collect { chunk ->
                 val delta = chunk.text
@@ -351,7 +381,7 @@ class GeminiCrmService {
             }
         }
         if (accumulated.isBlank()) {
-            throw IllegalStateException("Gemini returned an empty outreach draft.")
+            throw IllegalStateException("Gemma 4 4B returned an empty outreach draft.")
         }
     }
 

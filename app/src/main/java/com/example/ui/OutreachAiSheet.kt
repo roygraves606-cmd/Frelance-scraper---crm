@@ -98,7 +98,7 @@ fun OutreachAiSheet(
                 )
                 Column {
                     Text(
-                        text = "Gemini Outreach Studio",
+                        text = "Gemma 4 4B Outreach",
                         style = MaterialTheme.typography.headlineSmall,
                     )
                     Text(
@@ -149,7 +149,7 @@ fun OutreachAiSheet(
                         strokeWidth = 2.dp,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Drafting with Gemini…")
+                    Text("Drafting with Gemma 4 4B…")
                 } else {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
