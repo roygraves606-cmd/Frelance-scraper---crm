@@ -27,6 +27,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Generate local upload keystore for CI
+        run: |
+          keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug, O=Android, C=US"
+
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest
 
@@ -34,6 +38,10 @@ jobs:
         run: ./gradlew :app:assembleDebug
 
       - name: Build Release APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
         run: ./gradlew :app:assembleRelease
 
       - name: Upload Debug APK
@@ -46,7 +54,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-apk
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          path: app/build/outputs/apk/release/app-release.apk
 
   release:
     needs: build
