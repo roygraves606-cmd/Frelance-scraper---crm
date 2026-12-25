@@ -485,11 +485,12 @@ fun AuthScreen(
                             color = crmColors.statusRejected,
                         )
                         if (sha1 != null && !sha1.equals(REGISTERED_DEBUG_SHA1, ignoreCase = true)) {
+                            val projectId = stringResource(R.string.project_id)
                             androidx.compose.material3.OutlinedButton(
                                 onClick = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     val textToCopy = buildString {
-                                        appendLine("Project: ${runCatching { context.getString(R.string.project_id) }.getOrDefault("gen-lang-client-0720122470")}")
+                                        appendLine("Project: $projectId")
                                         appendLine("Package: ${context.packageName}")
                                         append("SHA-1: $sha1")
                                         if (sha256 != null) append("\nSHA-256: $sha256")

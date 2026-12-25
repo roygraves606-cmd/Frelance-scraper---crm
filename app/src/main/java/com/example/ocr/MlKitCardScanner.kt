@@ -1,6 +1,7 @@
 package com.example.ocr
 
 import android.graphics.Bitmap
+import android.os.Build
 import android.util.Log
 import com.example.data.LeadDraft
 import com.example.data.LeadStatus
@@ -88,7 +89,7 @@ class MlKitCardScanner {
     }
 
     private fun prepareBitmap(bitmap: Bitmap): Bitmap {
-        val safeBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) {
+        val safeBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         } else {
             bitmap
