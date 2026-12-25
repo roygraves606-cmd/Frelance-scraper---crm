@@ -495,13 +495,16 @@ class CrmViewModel(
         )
     }
 
-    fun importSelectedScrapedPlaces(onImported: () -> Unit) {
+    fun importSelectedScrapedPlaces(
+        onImported: (importedPlaces: List<ScrapedPlace>, defaultService: String) -> Unit,
+    ) {
         val current = _scraperState.value
         val selected = current.extractedPlaces.filter { it.selected }
         if (selected.isEmpty()) return
+        val defaultService = current.defaultServiceOffered
         viewModelScope.launch {
             _scraperState.value = current.copy(isImporting = true, errorMessage = null)
-            repository.importScrapedPlaces(selected, current.defaultServiceOffered)
+            repository.importScrapedPlaces(selected, defaultService)
                 .onSuccess { count ->
                     _scraperState.value = _scraperState.value.copy(
                         isImporting = false,
@@ -509,7 +512,7 @@ class CrmViewModel(
                         extractionMessage = "Imported $count leads into your CRM!",
                     )
                     _snackbarMessages.tryEmit("Imported $count business leads to CRM")
-                    onImported()
+                    onImported(selected, defaultService)
                 }
                 .onFailure { err ->
                     _scraperState.value = _scraperState.value.copy(

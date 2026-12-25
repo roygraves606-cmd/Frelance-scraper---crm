@@ -35,6 +35,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -69,6 +70,8 @@ fun LeadFormSheet(
     onSave: (LeadDraft) -> Unit,
     onDelete: ((String) -> Unit)?,
     onOpenScanner: () -> Unit,
+    autoSaveGmailContacts: Boolean = true,
+    onAutoSaveGmailContactsChange: (Boolean) -> Unit = {},
 ) {
     val isEditing = !initialDraft.id.isNullOrBlank()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -290,6 +293,37 @@ fun LeadFormSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, crmColors.cardBorder),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-save contact to Gmail",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            text = "Saves under Business Name in Google Contacts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = autoSaveGmailContacts,
+                        onCheckedChange = onAutoSaveGmailContactsChange,
+                        modifier = Modifier.testTag("lead_form_auto_save_gmail_switch"),
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -297,13 +331,14 @@ fun LeadFormSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (isEditing && onDelete != null) {
+                val deleteId = initialDraft.id
+                if (isEditing && onDelete != null && deleteId != null) {
                     OutlinedButton(
                         onClick = {
                             if (!confirmDelete) {
                                 confirmDelete = true
                             } else {
-                                onDelete(initialDraft.id!!)
+                                onDelete(deleteId)
                             }
                         },
                         shape = RoundedCornerShape(12.dp),

@@ -2,8 +2,6 @@ package com.example.ui
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
@@ -36,18 +36,19 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -56,6 +57,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,6 +70,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.contacts.dialBusinessPhone
+import com.example.contacts.openWebsiteUrl
 import com.example.data.ScrapedPlace
 import com.example.ui.theme.LocalCrmColors
 
@@ -99,6 +103,8 @@ fun GMapScraperScreen(
     onSelectAllPlaces: (Boolean) -> Unit,
     onClearPlaces: () -> Unit,
     onImportSelected: () -> Unit,
+    autoSaveGmailContacts: Boolean = true,
+    onAutoSaveGmailContactsChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -284,17 +290,16 @@ fun GMapScraperScreen(
 
                                         OutlinedButton(
                                             onClick = {
-                                                val query = Uri.encode("${scraperState.nicheQuery} in ${scraperState.cityQuery}".trim())
-                                                val intent = Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    Uri.parse("https://www.google.com/maps/search/?api=1&query=$query")
+                                                val query = android.net.Uri.encode("${scraperState.nicheQuery} in ${scraperState.cityQuery}".trim())
+                                                openWebsiteUrl(
+                                                    context,
+                                                    "https://www.google.com/maps/search/?api=1&query=$query",
                                                 )
-                                                context.startActivity(intent)
                                             },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.weight(1f),
                                         ) {
-                                            Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text("Open GMaps")
                                         }
@@ -371,7 +376,7 @@ fun GMapScraperScreen(
                                                 .height(48.dp)
                                                 .testTag("extractor_parse_text_button"),
                                         ) {
-                                            Icon(Icons.Filled.TextSnippet, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.AutoMirrored.Filled.TextSnippet, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text("Parse Listings")
                                         }
@@ -462,13 +467,10 @@ fun GMapScraperScreen(
                             place = place,
                             onToggle = { onTogglePlace(place.uid) },
                             onDialPhone = { phone ->
-                                val clean = phone.replace(Regex("[^\\d+]"), "")
-                                if (clean.isNotBlank()) {
-                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
-                                }
+                                dialBusinessPhone(context, phone)
                             },
                             onOpenMaps = { url ->
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                openWebsiteUrl(context, url)
                             },
                         )
                     }
@@ -481,11 +483,30 @@ fun GMapScraperScreen(
                     shadowElevation = 6.dp,
                     border = BorderStroke(1.dp, crmColors.cardBorder),
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Auto-save contacts to Gmail by business name",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = autoSaveGmailContacts,
+                                onCheckedChange = onAutoSaveGmailContactsChange,
+                                modifier = Modifier.testTag("scraper_auto_save_gmail_switch"),
+                            )
+                        }
+
                         Button(
                             onClick = onImportSelected,
                             enabled = selectedCount > 0 && !scraperState.isImporting,
@@ -549,11 +570,33 @@ private fun ExtractedLeadRowCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = place.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = place.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (place.phone.isNotBlank()) {
+                        FilledTonalIconButton(
+                            onClick = { onDialPhone(place.phone) },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Call,
+                                contentDescription = "Call ${place.name}",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
                 val badge = listOfNotNull(
                     place.category.takeIf { it.isNotBlank() },
                     place.rating.takeIf { it.isNotBlank() },
@@ -564,6 +607,24 @@ private fun ExtractedLeadRowCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                }
+                if (place.contact.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = place.contact,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 if (place.phone.isNotBlank()) {
                     Row(
@@ -664,7 +725,7 @@ private fun ExtractedLeadRowCard(
                         onClick = { onOpenMaps(place.mapsUrl) },
                         contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
                     ) {
-                        Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Verify in Google Maps", style = MaterialTheme.typography.labelSmall)
                     }

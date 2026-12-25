@@ -63,19 +63,7 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions {
-    unitTests {
-      isIncludeAndroidResources = true
-      all {
-        it.testLogging {
-          events("passed", "skipped", "failed")
-          showExceptions = true
-          showCauses = true
-          showStackTraces = true
-        }
-      }
-    }
-  }
+  testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

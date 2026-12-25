@@ -125,9 +125,13 @@ fun ScannerSheet(
             ) {
                 Button(
                     onClick = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        try {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        } catch (_: Exception) {
+                            localDecodeError = "No photo picker available on this device."
+                        }
                     },
                     enabled = scanState !is ScanUiState.Scanning,
                     shape = RoundedCornerShape(12.dp),
@@ -143,15 +147,19 @@ fun ScannerSheet(
 
                 OutlinedButton(
                     onClick = {
-                        val scanDir = File(context.cacheDir, "camera_scans").apply { mkdirs() }
-                        val photoFile = File(scanDir, "card_${System.currentTimeMillis()}.jpg")
-                        val uri = FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            photoFile
-                        )
-                        pendingCameraUri = uri
-                        cameraLauncher.launch(uri)
+                        try {
+                            val scanDir = File(context.cacheDir, "camera_scans").apply { mkdirs() }
+                            val photoFile = File(scanDir, "card_${System.currentTimeMillis()}.jpg")
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                photoFile
+                            )
+                            pendingCameraUri = uri
+                            cameraLauncher.launch(uri)
+                        } catch (_: Exception) {
+                            localDecodeError = "Unable to open camera on this device. Try Photo Picker."
+                        }
                     },
                     enabled = scanState !is ScanUiState.Scanning,
                     shape = RoundedCornerShape(12.dp),

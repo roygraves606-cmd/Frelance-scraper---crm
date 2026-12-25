@@ -198,9 +198,10 @@ class LeadRepository(
                     val draft = LeadDraft(
                         name = place.name,
                         phone = place.phone,
+                        contact = place.contact,
                         email = place.email,
                         address = place.address,
-                        serviceOffered = defaultService.ifBlank { place.category },
+                        serviceOffered = defaultService.ifBlank { place.serviceOffered }.ifBlank { place.category },
                         status = LeadStatus.NEW,
                         website = place.website,
                         rating = place.rating,

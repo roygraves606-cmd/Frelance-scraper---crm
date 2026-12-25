@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
@@ -15,11 +16,31 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun ensureFirebaseInitialized(context: Context): FirebaseApp? {
+    val appContext = context.applicationContext ?: context
+    if (FirebaseApp.getApps(appContext).isNotEmpty()) {
+        return FirebaseApp.getInstance()
+    }
+    val defaultInit = runCatching { FirebaseApp.initializeApp(appContext) }.getOrNull()
+    if (defaultInit != null) return defaultInit
+
+    return runCatching {
+        val options = FirebaseOptions.Builder()
+            .setApplicationId(appContext.getString(R.string.google_app_id))
+            .setApiKey(appContext.getString(R.string.google_api_key))
+            .setProjectId(appContext.getString(R.string.project_id))
+            .setGcmSenderId(appContext.getString(R.string.gcm_defaultSenderId))
+            .setStorageBucket(appContext.getString(R.string.google_storage_bucket))
+            .build()
+        FirebaseApp.initializeApp(appContext, options)
+    }.onFailure { e ->
+        Log.e(TAG, "Fallback FirebaseApp initialization failed", e)
+    }.getOrNull()
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
-        }
+        ensureFirebaseInitialized(context) ?: return
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)

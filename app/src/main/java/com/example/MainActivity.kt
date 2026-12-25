@@ -3,8 +3,10 @@ package com.example
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Map
@@ -74,6 +77,18 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ai.GeminiCrmService
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
+import com.example.contacts.ContactPayload
+import com.example.contacts.ContactSaveResult
+import com.example.contacts.REQUIRED_CONTACTS_PERMISSIONS
+import com.example.contacts.buildContactPayload
+import com.example.contacts.hasContactsPermission
+import com.example.contacts.isAutoSaveGmailEnabled
+import com.example.contacts.openInsertContactIntent
+import com.example.contacts.payloadFromDraft
+import com.example.contacts.payloadFromScrapedPlace
+import com.example.contacts.saveContactToGmailByBusinessName
+import com.example.contacts.savePayloadsToGmailContacts
+import com.example.contacts.setAutoSaveGmailEnabled
 import com.example.data.Lead
 import com.example.data.LeadDraft
 import com.example.data.LeadRepository
@@ -121,7 +136,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent before UI or ViewModels
+        // STEP 1: Initialize Firebase safely (even if google-services.json was omitted in CI) and App Check
+        ensureFirebaseInitialized(this)
         configureAppCheck(this, intent)
         sharedMapsTextState.value = extractSharedText(intent)
 
@@ -147,7 +163,13 @@ class MainActivity : ComponentActivity() {
 
     private fun extractSharedText(intent: Intent?): String? {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            return intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+            val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            if (text.isBlank()) return subject.takeIf { it.isNotBlank() }
+            if (subject.isNotBlank() && !text.contains(subject, ignoreCase = true)) {
+                return "$subject\n$text"
+            }
+            return text
         }
         return null
     }
@@ -163,11 +185,24 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 
 @Composable
 fun AppNavigation(
-    auth: FirebaseAuth = Firebase.auth,
+    auth: FirebaseAuth? = null,
     pendingSharedText: String? = null,
     onConsumeSharedText: () -> Unit = {},
 ) {
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val context = LocalContext.current
+    val resolvedAuth = remember(auth) {
+        auth ?: run {
+            ensureFirebaseInitialized(context)
+            runCatching { Firebase.auth }.getOrNull()
+        }
+    }
+
+    if (resolvedAuth == null) {
+        AuthScreen(onAuthSuccess = { })
+        return
+    }
+
+    val currentUser by resolvedAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = resolvedAuth.currentUser)
     val user = currentUser
 
     if (user == null) {
@@ -228,6 +263,104 @@ fun FreelanceCrmScaffold(
     LaunchedEffect(viewModel) {
         viewModel.snackbarMessages.collect { message ->
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    var autoSaveGmailContacts by remember { mutableStateOf(isAutoSaveGmailEnabled(context)) }
+    var pendingContactPayloads by remember { mutableStateOf<List<ContactPayload>>(emptyList()) }
+    var pendingSingleIntentFallback by remember { mutableStateOf(false) }
+
+    fun executeContactPayloads(payloads: List<ContactPayload>) {
+        if (payloads.isEmpty()) return
+        scope.launch {
+            if (payloads.size == 1) {
+                val single = payloads.first()
+                when (val res = saveContactToGmailByBusinessName(context, single, userEmail)) {
+                    is ContactSaveResult.Saved -> {
+                        snackbarHostState.showSnackbar("Saved \"${res.businessName}\" to ${res.accountLabel}")
+                    }
+                    is ContactSaveResult.Duplicate -> {
+                        snackbarHostState.showSnackbar("\"${res.businessName}\" already exists in Contacts")
+                    }
+                    is ContactSaveResult.MissingDetails -> {
+                        snackbarHostState.showSnackbar(res.reason)
+                    }
+                    is ContactSaveResult.PermissionRequired -> {
+                        snackbarHostState.showSnackbar(res.reason)
+                    }
+                    is ContactSaveResult.Error -> {
+                        snackbarHostState.showSnackbar(res.message)
+                    }
+                }
+            } else {
+                val batch = savePayloadsToGmailContacts(context, payloads, userEmail)
+                val summary = buildString {
+                    append("Saved ${batch.savedCount} contact(s) to ${batch.accountLabel}")
+                    if (batch.duplicateCount > 0) append(" · ${batch.duplicateCount} already saved")
+                }
+                snackbarHostState.showSnackbar(summary)
+            }
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        onResult = { grants ->
+            val allGranted = grants.values.isNotEmpty() && grants.values.all { it }
+            val queued = pendingContactPayloads
+            val allowIntentFallback = pendingSingleIntentFallback
+            pendingContactPayloads = emptyList()
+            pendingSingleIntentFallback = false
+
+            if (allGranted) {
+                if (queued.isNotEmpty()) {
+                    executeContactPayloads(queued)
+                } else {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Gmail contact auto-save enabled")
+                    }
+                }
+            } else {
+                if (allowIntentFallback && queued.size == 1) {
+                    openInsertContactIntent(context, queued.first())
+                } else {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Grant Contacts permission to auto-save business leads to Gmail")
+                    }
+                }
+            }
+        },
+    )
+
+    fun syncContactsToGmail(
+        payloads: List<ContactPayload>,
+        allowSingleIntentFallback: Boolean = false,
+    ) {
+        val actionable = payloads.filter { it.phone.isNotBlank() || it.email.isNotBlank() }
+        if (actionable.isEmpty()) {
+            if (allowSingleIntentFallback && payloads.size == 1) {
+                scope.launch {
+                    snackbarHostState.showSnackbar("Add a phone number or email before saving to Contacts")
+                }
+            }
+            return
+        }
+        if (hasContactsPermission(context)) {
+            executeContactPayloads(actionable)
+        } else {
+            pendingContactPayloads = actionable
+            pendingSingleIntentFallback = allowSingleIntentFallback
+            contactsPermissionLauncher.launch(REQUIRED_CONTACTS_PERMISSIONS)
+        }
+    }
+
+    fun updateAutoSavePreference(enabled: Boolean) {
+        autoSaveGmailContacts = enabled
+        setAutoSaveGmailEnabled(context, enabled)
+        if (enabled && !hasContactsPermission(context)) {
+            pendingContactPayloads = emptyList()
+            pendingSingleIntentFallback = false
+            contactsPermissionLauncher.launch(REQUIRED_CONTACTS_PERMISSIONS)
         }
     }
 
@@ -329,6 +462,11 @@ fun FreelanceCrmScaffold(
                                 expanded = showAccountMenu,
                                 onExpandChange = { showAccountMenu = it },
                                 userEmail = userEmail,
+                                autoSaveGmail = autoSaveGmailContacts,
+                                onToggleAutoSaveGmail = {
+                                    showAccountMenu = false
+                                    updateAutoSavePreference(!autoSaveGmailContacts)
+                                },
                                 onBackupClick = {
                                     showAccountMenu = false
                                     showBackupDialog = true
@@ -434,6 +572,21 @@ fun FreelanceCrmScaffold(
                                 activePitchLead = lead
                             },
                             onBackupClick = { showBackupDialog = true },
+                            onSaveContactClick = { lead ->
+                                val payload = buildContactPayload(
+                                    businessName = lead.name,
+                                    phone = lead.phone,
+                                    email = lead.email,
+                                    address = lead.address,
+                                    website = lead.website,
+                                    serviceOffered = lead.serviceOffered,
+                                    contactPerson = lead.contact,
+                                    notes = lead.notes,
+                                )
+                                if (payload != null) {
+                                    syncContactsToGmail(listOf(payload), allowSingleIntentFallback = true)
+                                }
+                            },
                         )
                     }
 
@@ -453,10 +606,18 @@ fun FreelanceCrmScaffold(
                             onSelectAllPlaces = viewModel::setAllScrapedSelected,
                             onClearPlaces = viewModel::clearScrapedPlaces,
                             onImportSelected = {
-                                viewModel.importSelectedScrapedPlaces {
+                                viewModel.importSelectedScrapedPlaces { importedPlaces, defaultService ->
+                                    if (autoSaveGmailContacts) {
+                                        val payloads = importedPlaces.mapNotNull {
+                                            payloadFromScrapedPlace(it, defaultService)
+                                        }
+                                        syncContactsToGmail(payloads, allowSingleIntentFallback = false)
+                                    }
                                     navigateToTab(ROUTE_LEADS)
                                 }
                             },
+                            autoSaveGmailContacts = autoSaveGmailContacts,
+                            onAutoSaveGmailContactsChange = ::updateAutoSavePreference,
                         )
                     }
 
@@ -504,6 +665,11 @@ fun FreelanceCrmScaffold(
             onSave = { updated ->
                 viewModel.saveLead(updated) {
                     activeFormDraft = null
+                    if (autoSaveGmailContacts) {
+                        payloadFromDraft(updated)?.let { payload ->
+                            syncContactsToGmail(listOf(payload), allowSingleIntentFallback = false)
+                        }
+                    }
                 }
             },
             onDelete = if (!currentFormDraft.id.isNullOrBlank()) {
@@ -518,6 +684,8 @@ fun FreelanceCrmScaffold(
                 viewModel.resetScanState()
                 showScannerSheet = true
             },
+            autoSaveGmailContacts = autoSaveGmailContacts,
+            onAutoSaveGmailContactsChange = ::updateAutoSavePreference,
         )
     }
 
@@ -582,6 +750,8 @@ private fun BoxMenu(
     expanded: Boolean,
     onExpandChange: (Boolean) -> Unit,
     userEmail: String,
+    autoSaveGmail: Boolean,
+    onToggleAutoSaveGmail: () -> Unit,
     onBackupClick: () -> Unit,
     onSignOutClick: () -> Unit,
 ) {
@@ -608,6 +778,19 @@ private fun BoxMenu(
             expanded = expanded,
             onDismissRequest = { onExpandChange(false) },
         ) {
+            DropdownMenuItem(
+                text = { Text("Auto-save Gmail Contacts") },
+                trailingIcon = {
+                    if (autoSaveGmail) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Enabled",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+                onClick = onToggleAutoSaveGmail,
+            )
             DropdownMenuItem(
                 text = { Text("Backup / Restore") },
                 onClick = onBackupClick,

@@ -77,15 +77,15 @@ data class ScrapedPlace(
     val uid: String,
     val name: String,
     val category: String = "",
+    val contact: String = "",
     val phone: String = "",
     val email: String = "",
     val address: String = "",
     val website: String = "",
+    val serviceOffered: String = "",
     val rating: String = "",
     val hours: String = "",
     val mapsUrl: String = "",
-    val contact: String = "",
-    val serviceOffered: String = "",
     val selected: Boolean = true,
 )
 

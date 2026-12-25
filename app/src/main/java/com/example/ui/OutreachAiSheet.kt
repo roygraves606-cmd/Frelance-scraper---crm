@@ -3,8 +3,6 @@ package com.example.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,10 +18,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Send
+import com.example.contacts.sendBusinessEmail
+import com.example.contacts.sendBusinessSms
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -223,22 +223,15 @@ fun OutreachAiSheet(
                         Button(
                             onClick = {
                                 if (selectedChannel == OutreachChannel.EMAIL) {
-                                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${lead.email}")).apply {
-                                        putExtra(Intent.EXTRA_TEXT, displayedText)
-                                    }
-                                    context.startActivity(intent)
+                                    sendBusinessEmail(context, lead.email, displayedText)
                                 } else {
-                                    val clean = lead.phone.replace(Regex("[^\\d+]"), "")
-                                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$clean")).apply {
-                                        putExtra("sms_body", displayedText)
-                                    }
-                                    context.startActivity(intent)
+                                    sendBusinessSms(context, lead.phone, displayedText)
                                 }
                             },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Send")
                         }

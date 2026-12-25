@@ -1,126 +1,131 @@
-name: Build and Release Android APK
+name: Android CI & Release APK
 
 on:
   push:
-    branches: [ "main", "master" ]
-    tags: [ "v*" ]
+    branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build APK and Test
+  build_and_release:
+    name: Test, Build & Release APK
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-      STORE_PASSWORD: android
-      KEY_PASSWORD: android
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '21'
-          cache: 'gradle'
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.3.1
 
-      - name: Configure environment files
+      - name: Ensure Gradle Wrapper & Local Config Files
+        shell: bash
         run: |
-          if [ -n "$ANDROID_HOME" ]; then
-            echo "sdk.dir=$ANDROID_HOME" > local.properties
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 9.3.1
           fi
+          chmod +x gradlew
+
           touch .env
 
-      - name: Setup signing keystores for CI
-        run: |
-          # Ensure debug.keystore exists for debug signingConfig
+          # Accept Android SDK licenses so compileSdk 37 installs seamlessly if needed
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+          # Decode optional google-services.json secret if provided (app also has XML fallback)
+          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" ] && [ ! -f app/google-services.json ]; then
+            echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 --decode > app/google-services.json
+          fi
+
+          # Prepare debug.keystore
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              echo "Decoding debug.keystore from base64..."
-              base64 -d debug.keystore.base64 > debug.keystore
+            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
             else
-              echo "Generating standard debug.keystore for CI..."
-              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
             fi
-          else
-            echo "Existing debug.keystore verified."
           fi
 
-          # Ensure upload keystore exists for release signingConfig
-          if [ ! -f my-upload-key.jks ] || ! keytool -list -keystore my-upload-key.jks -storepass android -alias upload > /dev/null 2>&1; then
-            echo "Generating signing keystore my-upload-key.jks..."
+          # Prepare release signing keystore
+          RELEASE_STORE_PASS="${{ secrets.STORE_PASSWORD }}"
+          RELEASE_KEY_PASS="${{ secrets.KEY_PASSWORD }}"
+          if [ -z "$RELEASE_STORE_PASS" ]; then
+            RELEASE_STORE_PASS="freelancecrm_ci_store"
+          fi
+          if [ -z "$RELEASE_KEY_PASS" ]; then
+            RELEASE_KEY_PASS="$RELEASE_STORE_PASS"
+          fi
+
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > my-upload-key.jks
+          elif [ ! -f my-upload-key.jks ] || ! keytool -list -keystore my-upload-key.jks -storepass "$RELEASE_STORE_PASS" -alias upload >/dev/null 2>&1; then
             rm -f my-upload-key.jks
-            keytool -genkey -v -keystore my-upload-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
-          else
-            echo "Keystore my-upload-key.jks verified successfully."
+            keytool -genkeypair -v -keystore my-upload-key.jks \
+              -storepass "$RELEASE_STORE_PASS" -alias upload -keypass "$RELEASE_KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Freelance CRM,O=Freelance CRM,C=US"
           fi
 
-          # Ensure google-services.json exists if base64 backup is present
-          if [ ! -f app/google-services.json ] && [ -f app/google-services.json.base64 ]; then
-            echo "Decoding app/google-services.json from base64..."
-            base64 -d app/google-services.json.base64 > app/google-services.json
-          fi
+          {
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks"
+            echo "STORE_PASSWORD=${RELEASE_STORE_PASS}"
+            echo "KEY_PASSWORD=${RELEASE_KEY_PASS}"
+          } >> "$GITHUB_ENV"
 
-      - name: Build Release and Debug APKs
-        run: ./gradlew :app:assembleRelease :app:assembleDebug
+      - name: Run Unit & Robolectric Tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Upload Release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-apk
-          path: app/build/outputs/apk/release/app-release.apk
-
-      - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest
-
-      - name: Upload Test Results
+      - name: Upload Test Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
+          name: unit-test-report
           path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
 
-  release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download Release APK
-        uses: actions/download-artifact@v4
-        with:
-          name: release-apk
-          path: outputs/release
+      - name: Build Debug & Release APKs
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
 
-      - name: Download Debug APK
-        uses: actions/download-artifact@v4
+      - name: Rename Release & Debug APKs
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/release/app-release.apk release-artifacts/FreelanceCRM-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-artifacts/FreelanceCRM-debug.apk
+          ls -lh release-artifacts/
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: debug-apk
-          path: outputs/debug
+          name: freelance-crm-apks
+          path: release-artifacts/*.apk
 
       - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'Latest APK Release' }}
-          files: |
-            outputs/release/*.apk
-            outputs/debug/*.apk
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          name: Freelance CRM ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          draft: false
+          prerelease: false
           generate_release_notes: true
+          files: |
+            release-artifacts/FreelanceCRM-release.apk
+            release-artifacts/FreelanceCRM-debug.apk

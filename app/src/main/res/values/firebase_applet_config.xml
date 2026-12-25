@@ -2,6 +2,7 @@
 <resources>
     <string name="firestore_database_id" translatable="false">ai-studio-android-a692977e-f9e0-44ea-a59c-c93b435a3d3d</string>
     <string name="recaptcha_site_key" translatable="false">6Lfb3U8uAAAAAMTzYPfXKsFmltPeVSuqzIyJcPjY</string>
+    <!-- Fallback Firebase resources so CI/GitHub builds work even if google-services.json is excluded -->
     <string name="default_web_client_id" translatable="false">852273729478-bffj0vn8aj6skn1kdnm2dmhs38d809t4.apps.googleusercontent.com</string>
     <string name="gcm_defaultSenderId" translatable="false">852273729478</string>
     <string name="google_api_key" translatable="false">AIzaSyAjeyIBS8u2kJh-3zTmbiU4c1d19ITW1xY</string>

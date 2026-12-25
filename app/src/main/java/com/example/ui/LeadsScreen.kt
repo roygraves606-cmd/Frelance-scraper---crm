@@ -1,7 +1,5 @@
 package com.example.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +31,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContactPhone
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
@@ -47,10 +46,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -75,6 +76,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.contacts.dialBusinessPhone
+import com.example.contacts.openAddressInMaps
+import com.example.contacts.openWebsiteUrl
+import com.example.contacts.sendBusinessEmail
 import com.example.data.Lead
 import com.example.data.LeadFilter
 import com.example.data.LeadStatus
@@ -94,6 +99,7 @@ fun LeadsScreen(
     onQuickStatusClick: (Lead, LeadStatus) -> Unit,
     onAiPitchClick: (Lead) -> Unit,
     onBackupClick: () -> Unit,
+    onSaveContactClick: (Lead) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -244,34 +250,22 @@ fun LeadsScreen(
                                     lead = lead,
                                     todayIso = today,
                                     onDialPhone = { phone ->
-                                        val clean = phone.replace(Regex("[^\\d+]"), "")
-                                        if (clean.isNotBlank()) {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean"))
-                                            )
-                                        }
+                                        dialBusinessPhone(context, phone)
                                     },
                                     onSendEmail = { email ->
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$email"))
-                                        )
+                                        sendBusinessEmail(context, email)
                                     },
                                     onOpenAddress = { address ->
-                                        val geoUri = Uri.parse("geo:0,0?q=${Uri.encode(address)}")
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
+                                        openAddressInMaps(context, address)
                                     },
                                     onOpenWebsite = { website ->
-                                        val url = if (website.startsWith("http://") || website.startsWith("https://")) {
-                                            website
-                                        } else {
-                                            "https://$website"
-                                        }
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        openWebsiteUrl(context, website)
                                     },
                                     onQuickStatusClick = { newStatus ->
                                         onQuickStatusClick(lead, newStatus)
                                     },
                                     onAiPitchClick = { onAiPitchClick(lead) },
+                                    onSaveContactClick = { onSaveContactClick(lead) },
                                     onEditClick = { onEditLeadClick(lead) },
                                 )
                             }
@@ -475,6 +469,7 @@ private fun LeadCard(
     onOpenWebsite: (String) -> Unit,
     onQuickStatusClick: (LeadStatus) -> Unit,
     onAiPitchClick: () -> Unit,
+    onSaveContactClick: () -> Unit,
     onEditClick: () -> Unit,
 ) {
     val crmColors = LocalCrmColors.current
@@ -521,18 +516,39 @@ private fun LeadCard(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = statusColor.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, statusColor),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = status.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    if (lead.phone.isNotBlank()) {
+                        FilledTonalIconButton(
+                            onClick = { onDialPhone(lead.phone) },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                            ),
+                            modifier = Modifier.testTag("quick_dial_button_${lead.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Call,
+                                contentDescription = "Call ${lead.name}",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = statusColor.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, statusColor),
+                    ) {
+                        Text(
+                            text = status.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
 
@@ -710,6 +726,38 @@ private fun LeadCard(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                    }
+                }
+
+                if (lead.phone.isNotBlank() || lead.email.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, crmColors.cardBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onSaveContactClick)
+                            .testTag("save_gmail_contact_button_${lead.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContactPhone,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Save Gmail",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }

@@ -307,13 +307,13 @@ fun AuthScreen(
                 )
                 FeatureHighlightRow(
                     icon = Icons.Filled.AutoAwesome,
-                    title = "Gemini AI Card Scan & Pitches",
-                    subtitle = "Snap a card or sign to auto-fill leads and draft tailored outreach",
+                    title = "ML Kit Card Scan & AI Pitches",
+                    subtitle = "Scan business cards offline and draft tailored outreach with Gemini",
                 )
                 FeatureHighlightRow(
                     icon = Icons.Filled.Map,
-                    title = "In-App Google Maps Scraper",
-                    subtitle = "Browse local businesses on Maps and import leads in one tap",
+                    title = "Lead Finder & Gmail Contact Sync",
+                    subtitle = "Extract business contacts, dial in one tap, and auto-save to Gmail",
                 )
             }
 
